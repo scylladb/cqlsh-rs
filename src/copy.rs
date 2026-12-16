@@ -1122,22 +1122,231 @@ fn parse_copy_from_options(options_str: &str) -> Result<CopyFromOptions> {
 // Type-aware CSV ↔ CQL conversion
 // ---------------------------------------------------------------------------
 
-/// Convert a CSV string field to a typed `CqlValue` based on the CQL column type.
-///
-/// `type_name` is the raw CQL type string from `system_schema.columns.type`
-/// (e.g. `"int"`, `"text"`, `"list<int>"`, `"frozen<set<uuid>>"`).
-/// Complex nested types (list, set, map, tuple, frozen, udt) are preserved as
-/// `CqlValue::Text` literals — the database will parse them via the unprepared path.
-pub fn csv_str_to_cql_value(field: &str, type_name: &str, null_val: &str) -> Result<CqlValue> {
+/// A CQL type as `system_schema` writes it, e.g. `frozen<map<text, list<int>>>`:
+/// a name and its type arguments. A vector's dimension is its second argument.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CqlType {
+    /// Lowercase for unquoted names; a quoted UDT name keeps its quotes.
+    name: String,
+    args: Vec<CqlType>,
+}
+
+impl CqlType {
+    pub fn parse(s: &str) -> CqlType {
+        let s = s.trim();
+        let name = |n: &str| match n.starts_with('"') {
+            true => n.to_string(),
+            false => n.to_lowercase(),
+        };
+        match s.find('<') {
+            Some(i) if s.ends_with('>') => CqlType {
+                name: name(s[..i].trim()),
+                args: split_top_level(&s[i + 1..s.len() - 1], ',', "<", ">")
+                    .into_iter()
+                    .map(CqlType::parse)
+                    .collect(),
+            },
+            _ => CqlType {
+                name: name(s),
+                args: Vec::new(),
+            },
+        }
+    }
+}
+
+/// The user-defined types of the keyspace COPY FROM imports into: type name →
+/// fields with their types, from `system_schema.types`.
+#[derive(Debug, Default)]
+pub struct UdtDefs {
+    keyspace: String,
+    types: std::collections::HashMap<String, Vec<(String, CqlType)>>,
+}
+
+const OPEN: &str = "[{(";
+const CLOSE: &str = "]})";
+
+/// Byte offsets of `sep` in `s` outside single quotes and brackets.
+fn top_level(s: &str, sep: char, open: &str, close: &str) -> Vec<usize> {
+    let (mut level, mut quoted, mut found) = (0i32, false, Vec::new());
+    for (i, c) in s.char_indices() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if quoted {
+        } else if open.contains(c) {
+            level += 1;
+        } else if close.contains(c) {
+            level -= 1;
+        } else if c == sep && level == 0 {
+            found.push(i);
+        }
+    }
+    found
+}
+
+fn split_top_level<'a>(s: &'a str, sep: char, open: &str, close: &str) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for i in top_level(s, sep, open, close) {
+        parts.push(&s[start..i]);
+        start = i + sep.len_utf8();
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// The trimmed elements of a collection, tuple or UDT field: `[a, b]`,
+/// `{a, b}` or `(a, b)`. Like Python cqlsh, any matching bracket pair is accepted.
+fn composite_items(field: &str) -> Result<Vec<&str>> {
+    let f = field.trim();
+    let inner = match (f.chars().next(), f.chars().last()) {
+        (Some('['), Some(']')) | (Some('{'), Some('}')) | (Some('('), Some(')')) if f.len() > 1 => {
+            &f[1..f.len() - 1]
+        }
+        _ => bail!("invalid composite value, expected matching brackets: {field:?}"),
+    };
+    if inner.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(split_top_level(inner, ',', OPEN, CLOSE)
+        .into_iter()
+        .map(str::trim)
+        .collect())
+}
+
+/// Convert one element of a composite value. Text, timestamps and other
+/// scalars may be quoted (`'it''s'`, as Python cqlsh writes them) or bare
+/// (`2005-07-14 12:30:00.000000+0000`, as cqlsh-rs COPY TO writes them).
+fn element(item: &str, typ: &CqlType, udts: &UdtDefs) -> Result<CqlValue> {
+    match item.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(inner) => convert_field(&inner.replace("''", "'"), typ, udts),
+        None => convert_field(item, typ, udts),
+    }
+}
+
+/// A tuple or UDT element, which may be `null`.
+fn nullable_element(item: &str, typ: &CqlType, udts: &UdtDefs) -> Result<Option<CqlValue>> {
+    match item.eq_ignore_ascii_case("null") {
+        true => Ok(None),
+        false => element(item, typ, udts).map(Some),
+    }
+}
+
+fn map_entry(
+    item: &str,
+    key: &CqlType,
+    value: &CqlType,
+    udts: &UdtDefs,
+) -> Result<(CqlValue, CqlValue)> {
+    // A bare timestamp or inet key holds colons itself, so take the first
+    // top-level colon that splits the entry into a valid key and value.
+    let mut err = None;
+    for i in top_level(item, ':', OPEN, CLOSE) {
+        let entry = element(item[..i].trim(), key, udts)
+            .and_then(|k| Ok((k, element(item[i + 1..].trim(), value, udts)?)));
+        match entry {
+            Ok(kv) => return Ok(kv),
+            Err(e) => err = Some(e),
+        }
+    }
+    Err(err.unwrap_or_else(|| anyhow::anyhow!("invalid map entry, expected key: value: {item:?}")))
+}
+
+fn udt_value(
+    field: &str,
+    name: &str,
+    fields: &[(String, CqlType)],
+    udts: &UdtDefs,
+) -> Result<CqlValue> {
+    let mut values = Vec::new();
+    for item in composite_items(field)? {
+        let (n, v) = item
+            .split_once(':')
+            .with_context(|| format!("invalid UDT field, expected name: value: {item:?}"))?;
+        let n = n.trim();
+        let (fname, ftype) = fields
+            .iter()
+            .find(|(f, _)| f == n)
+            .or_else(|| {
+                let n = dequote_identifier(n);
+                fields.iter().find(|(f, _)| *f == n)
+            })
+            .with_context(|| format!("unknown field {n:?} in type {name}"))?;
+        values.push((fname.clone(), nullable_element(v.trim(), ftype, udts)?));
+    }
+    Ok(CqlValue::UserDefinedType {
+        keyspace: udts.keyspace.clone(),
+        type_name: name.to_string(),
+        fields: values,
+    })
+}
+
+/// Convert a CSV field to a typed `CqlValue` for a column of type `typ`, like
+/// Python cqlsh's `ImportConversion`: collections, tuples, vectors and UDTs
+/// are parsed element by element with their element types.
+pub fn csv_str_to_cql_value(
+    field: &str,
+    typ: &CqlType,
+    null_val: &str,
+    udts: &UdtDefs,
+) -> Result<CqlValue> {
     // Null check (exact match with configured null_val, or empty string when null_val is empty)
     if field == null_val || (null_val.is_empty() && field.is_empty()) {
         return Ok(CqlValue::Null);
     }
+    convert_field(field, typ, udts)
+}
 
-    let base_type = strip_frozen(type_name).to_lowercase();
-    let base_type = base_type.as_str();
+fn convert_field(field: &str, typ: &CqlType, udts: &UdtDefs) -> Result<CqlValue> {
+    let elements = |items: Vec<&str>, t: &CqlType| -> Result<Vec<CqlValue>> {
+        items.into_iter().map(|i| element(i, t, udts)).collect()
+    };
+    match (typ.name.as_str(), typ.args.as_slice()) {
+        ("frozen", [t]) => convert_field(field, t, udts),
+        ("list", [t]) => Ok(CqlValue::List(elements(composite_items(field)?, t)?)),
+        ("set", [t]) => Ok(CqlValue::Set(elements(composite_items(field)?, t)?)),
+        // The driver binds a list to a vector column.
+        ("vector", [t, dim]) => {
+            let items = composite_items(field)?;
+            let dim: usize = dim
+                .name
+                .parse()
+                .with_context(|| format!("invalid vector dimension: {:?}", dim.name))?;
+            if items.len() != dim {
+                bail!(
+                    "Invalid vector with {} elements, expected {dim} elements",
+                    items.len()
+                );
+            }
+            Ok(CqlValue::List(elements(items, t)?))
+        }
+        ("map", [k, v]) => composite_items(field)?
+            .into_iter()
+            .map(|item| map_entry(item, k, v, udts))
+            .collect::<Result<_>>()
+            .map(CqlValue::Map),
+        ("tuple", types) => {
+            let items = composite_items(field)?;
+            if items.len() > types.len() {
+                bail!(
+                    "tuple with {} elements, expected at most {}",
+                    items.len(),
+                    types.len()
+                );
+            }
+            items
+                .into_iter()
+                .zip(types)
+                .map(|(i, t)| nullable_element(i, t, udts))
+                .collect::<Result<_>>()
+                .map(CqlValue::Tuple)
+        }
+        (name, []) => scalar_field(field, name, udts),
+        _ => Ok(CqlValue::Text(field.to_string())),
+    }
+}
 
-    match base_type {
+fn scalar_field(field: &str, type_name: &str, udts: &UdtDefs) -> Result<CqlValue> {
+    match type_name {
         "ascii" => Ok(CqlValue::Ascii(field.to_string())),
         "text" | "varchar" => Ok(CqlValue::Text(field.to_string())),
         "boolean" => {
@@ -1270,19 +1479,14 @@ pub fn csv_str_to_cql_value(field: &str, type_name: &str, null_val: &str) -> Res
                 .with_context(|| format!("invalid decimal: {field:?}"))?;
             Ok(CqlValue::Decimal(d))
         }
-        // duration, list<*>, set<*>, map<*>, tuple<*>, and unknown types:
-        // pass through as Text; the database parses the CQL literal.
-        _ => Ok(CqlValue::Text(field.to_string())),
-    }
-}
-
-/// Strip the `frozen<...>` wrapper from a CQL type name, if present.
-fn strip_frozen(type_name: &str) -> &str {
-    let lower = type_name.to_lowercase();
-    if lower.starts_with("frozen<") && type_name.ends_with('>') {
-        &type_name[7..type_name.len() - 1]
-    } else {
-        type_name
+        name => {
+            let name = dequote_identifier(name);
+            match udts.types.get(&name) {
+                Some(fields) => udt_value(field, &name, fields, udts),
+                // duration and unknown types: pass through as Text.
+                None => Ok(CqlValue::Text(field.to_string())),
+            }
+        }
     }
 }
 
@@ -1336,7 +1540,7 @@ fn cql_value_to_insert_literal(v: &CqlValue) -> String {
             match DateTime::from_timestamp_millis(*ms) {
                 Some(dt) => {
                     let utc: DateTime<Utc> = dt;
-                    format!("'{}'", utc.format("%Y-%m-%d %H:%M:%S%.6f+0000"))
+                    format!("'{}'", utc.format("%Y-%m-%d %H:%M:%S%.3f+0000"))
                 }
                 None => format!("{ms}"),
             }
@@ -1359,13 +1563,49 @@ fn cql_value_to_insert_literal(v: &CqlValue) -> String {
         } => {
             format!("{months}mo{days}d{nanoseconds}ns")
         }
-        // Collections and UDTs: use Display which outputs CQL literal format
-        CqlValue::List(_)
-        | CqlValue::Set(_)
-        | CqlValue::Map(_)
-        | CqlValue::Tuple(_)
-        | CqlValue::UserDefinedType { .. } => v.to_string(),
+        // Collections and UDTs: built from literals of their elements, so
+        // timestamps and inets stay quoted and floats keep full precision.
+        CqlValue::List(items) => format!("[{}]", join_literals(items.iter())),
+        CqlValue::Set(items) => format!("{{{}}}", join_literals(items.iter())),
+        CqlValue::Map(entries) => {
+            let entries: Vec<String> = entries
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{}: {}",
+                        cql_value_to_insert_literal(k),
+                        cql_value_to_insert_literal(v)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", entries.join(", "))
+        }
+        CqlValue::Tuple(items) => format!(
+            "({})",
+            join_literals(items.iter().map(|v| v.as_ref().unwrap_or(&CqlValue::Null)))
+        ),
+        CqlValue::UserDefinedType { fields, .. } => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(n, v)| {
+                    let v = v.as_ref().unwrap_or(&CqlValue::Null);
+                    format!(
+                        "{}: {}",
+                        quote_identifier(n),
+                        cql_value_to_insert_literal(v)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
     }
+}
+
+fn join_literals<'a>(items: impl Iterator<Item = &'a CqlValue>) -> String {
+    items
+        .map(cql_value_to_insert_literal)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 // ---------------------------------------------------------------------------
@@ -1436,6 +1676,32 @@ pub async fn execute_copy_from(
         cmd.table.replace('\'', "''")
     );
     let schema_result = session.execute_query(&schema_query).await?;
+
+    let udt_query = format!(
+        "SELECT type_name, field_names, field_types FROM system_schema.types \
+         WHERE keyspace_name = '{}'",
+        ks_for_schema.replace('\'', "''")
+    );
+    let udts = UdtDefs {
+        keyspace: ks_for_schema.to_string(),
+        types: session
+            .execute_query(&udt_query)
+            .await?
+            .rows
+            .iter()
+            .filter_map(|row| match row.values.as_slice() {
+                [CqlValue::Text(name), CqlValue::List(names), CqlValue::List(types)] => {
+                    let fields = names
+                        .iter()
+                        .zip(types)
+                        .map(|(n, t)| (n.to_string(), CqlType::parse(&t.to_string())))
+                        .collect();
+                    Some((name.clone(), fields))
+                }
+                _ => None,
+            })
+            .collect(),
+    };
 
     // Collect and sort into CREATE TABLE order
     let mut schema_cols: Vec<(String, String, i32, String)> = Vec::new();
@@ -1575,6 +1841,7 @@ pub async fn execute_copy_from(
         .collect::<Vec<_>>()
         .join(", ");
     let col_type_names: Vec<String> = columns.iter().map(|(_, t)| t.clone()).collect();
+    let col_types: Vec<CqlType> = col_type_names.iter().map(|t| CqlType::parse(t)).collect();
 
     // Counter columns cannot be INSERTed, only incremented. Like Python cqlsh,
     // write `UPDATE t SET c = c + ? WHERE pk = ?`, binding the counter values
@@ -1697,13 +1964,14 @@ pub async fn execute_copy_from(
 
             let mut row_values: Vec<CqlValue> = Vec::with_capacity(col_type_names.len());
             let mut row_ok = true;
-            for ((field, type_name), _) in record
+            for (((field, type_name), typ), _) in record
                 .iter()
                 .zip(col_type_names.iter())
+                .zip(&col_types)
                 .zip(&keep)
                 .filter(|(_, k)| **k)
             {
-                match csv_str_to_cql_value(field, type_name, null_val) {
+                match csv_str_to_cql_value(field, typ, null_val, &udts) {
                     // An empty counter field adds nothing, as in Python cqlsh.
                     Ok(CqlValue::Null) if type_name == "counter" => {
                         row_values.push(CqlValue::Counter(0));
@@ -1769,7 +2037,7 @@ pub async fn execute_copy_from(
                 Ok(()) => row_count += 1,
                 Err(e) => {
                     insert_errors += 1;
-                    let msg = format!("Insert error on row {}: {e}", row_count + insert_errors);
+                    let msg = format!("Insert error on row {}: {e:#}", row_count + insert_errors);
                     eprintln!("{msg}");
                     if let Some(ref mut w) = err_writer {
                         let _ = writeln!(w, "{msg}");
@@ -1881,6 +2149,15 @@ fn quote_identifier(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn csv_str_to_cql_value(field: &str, type_name: &str, null_val: &str) -> Result<CqlValue> {
+        super::csv_str_to_cql_value(
+            field,
+            &CqlType::parse(type_name),
+            null_val,
+            &UdtDefs::default(),
+        )
+    }
 
     #[test]
     fn parse_copy_to_basic() {
@@ -2311,10 +2588,174 @@ mod tests {
         // Unknown types fall back to Text
         let v = csv_str_to_cql_value("hello", "customtype", "").unwrap();
         assert_eq!(v, CqlValue::Text("hello".to_string()));
+    }
 
-        // Collection types also fall through to Text
-        let v = csv_str_to_cql_value("[1, 2, 3]", "list<int>", "").unwrap();
-        assert_eq!(v, CqlValue::Text("[1, 2, 3]".to_string()));
+    #[test]
+    fn csv_to_cql_collections() {
+        use CqlValue::*;
+        let ts = |s: &str| csv_str_to_cql_value(s, "timestamp", "").unwrap();
+        let ip = |s: &str| Inet(s.parse().unwrap());
+        assert_eq!(
+            csv_str_to_cql_value("[1, 2, 3]", "list<int>", "").unwrap(),
+            List(vec![Int(1), Int(2), Int(3)])
+        );
+        assert_eq!(
+            csv_str_to_cql_value("[]", "list<int>", "").unwrap(),
+            List(vec![])
+        );
+        // Bare timestamps as COPY TO writes them, quoted as Python cqlsh does.
+        assert_eq!(
+            csv_str_to_cql_value(
+                "{2005-07-14 12:30:00.000000+0000: '1', '2005-07-14 13:30:00+0000': 'a, ''b'''}",
+                "map<timestamp, text>",
+                ""
+            )
+            .unwrap(),
+            Map(vec![
+                (ts("2005-07-14 12:30:00+0000"), Text("1".into())),
+                (ts("2005-07-14 13:30:00+0000"), Text("a, 'b'".into())),
+            ])
+        );
+        assert_eq!(
+            csv_str_to_cql_value(
+                "{{127.0.0.1}, {::1, '127.0.0.2'}}",
+                "frozen<set<frozen<set<inet>>>>",
+                ""
+            )
+            .unwrap(),
+            Set(vec![
+                Set(vec![ip("127.0.0.1")]),
+                Set(vec![ip("::1"), ip("127.0.0.2")])
+            ])
+        );
+        assert_eq!(
+            csv_str_to_cql_value("{::1: 2}", "map<inet, int>", "").unwrap(),
+            Map(vec![(ip("::1"), Int(2))])
+        );
+        assert_eq!(
+            csv_str_to_cql_value(
+                "{{1: 1, 2: 2}: {'1', '2'}}",
+                "frozen<map<frozen<map<int, int>>, frozen<set<text>>>>",
+                ""
+            )
+            .unwrap(),
+            Map(vec![(
+                Map(vec![(Int(1), Int(1)), (Int(2), Int(2))]),
+                Set(vec![Text("1".into()), Text("2".into())])
+            )])
+        );
+        assert_eq!(
+            csv_str_to_cql_value("(1, '1', True)", "tuple<int, text, boolean>", "").unwrap(),
+            Tuple(vec![
+                Some(Int(1)),
+                Some(Text("1".into())),
+                Some(Boolean(true))
+            ])
+        );
+        assert_eq!(
+            csv_str_to_cql_value("(1, null)", "frozen<tuple<int, text>>", "").unwrap(),
+            Tuple(vec![Some(Int(1)), None])
+        );
+        assert!(csv_str_to_cql_value("[1, x]", "list<int>", "").is_err());
+        assert!(csv_str_to_cql_value("1, 2", "list<int>", "").is_err());
+    }
+
+    #[test]
+    fn csv_to_cql_vector() {
+        use CqlValue::*;
+        assert_eq!(
+            csv_str_to_cql_value("[1.5, -2, 3.25]", "vector<float, 3>", "").unwrap(),
+            List(vec![Float(1.5), Float(-2.0), Float(3.25)])
+        );
+        assert_eq!(
+            csv_str_to_cql_value("['a,b', 'it''s']", "vector<text, 2>", "").unwrap(),
+            List(vec![Text("a,b".into()), Text("it's".into())])
+        );
+        let err = csv_str_to_cql_value("[1.5, -2]", "vector<float, 3>", "").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Invalid vector with 2 elements, expected 3 elements"
+        );
+    }
+
+    #[test]
+    fn csv_to_cql_udt() {
+        use CqlValue::*;
+        let udts = UdtDefs {
+            keyspace: "ks".into(),
+            types: [
+                (
+                    "name_type".to_string(),
+                    vec![
+                        ("firstname".to_string(), CqlType::parse("text")),
+                        ("Last".to_string(), CqlType::parse("text")),
+                    ],
+                ),
+                (
+                    "address_type".to_string(),
+                    vec![
+                        ("name".to_string(), CqlType::parse("frozen<name_type>")),
+                        ("phones".to_string(), CqlType::parse("set<text>")),
+                    ],
+                ),
+            ]
+            .into(),
+        };
+        let v = super::csv_str_to_cql_value(
+            "[{name: {firstname: 'a', \"Last\": null}, phones: {'1 2'}}]",
+            &CqlType::parse("frozen<list<frozen<address_type>>>"),
+            "",
+            &udts,
+        )
+        .unwrap();
+        let udt = |name: &str, fields: Vec<(&str, Option<CqlValue>)>| UserDefinedType {
+            keyspace: "ks".into(),
+            type_name: name.into(),
+            fields: fields.into_iter().map(|(n, v)| (n.into(), v)).collect(),
+        };
+        assert_eq!(
+            v,
+            List(vec![udt(
+                "address_type",
+                vec![
+                    (
+                        "name",
+                        Some(udt(
+                            "name_type",
+                            vec![("firstname", Some(Text("a".into()))), ("Last", None)]
+                        ))
+                    ),
+                    ("phones", Some(Set(vec![Text("1 2".into())]))),
+                ]
+            )])
+        );
+        assert_eq!(
+            cql_value_to_insert_literal(&v),
+            r#"[{"name": {"firstname": 'a', "Last": null}, "phones": {'1 2'}}]"#
+        );
+    }
+
+    #[test]
+    fn insert_literal_collections() {
+        use CqlValue::*;
+        let v = csv_str_to_cql_value(
+            "{2005-07-14 12:30:00.000000+0000: [127.0.0.1]}",
+            "map<timestamp, frozen<list<inet>>>",
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            cql_value_to_insert_literal(&v),
+            "{'2005-07-14 12:30:00.000+0000': ['127.0.0.1']}"
+        );
+        assert_eq!(
+            cql_value_to_insert_literal(&List(vec![Double(1.000000000000001)])),
+            "[1.000000000000001]"
+        );
+        assert_eq!(
+            cql_value_to_insert_literal(&Tuple(vec![Some(Int(1)), None])),
+            "(1, null)"
+        );
     }
 
     #[test]
@@ -2336,9 +2777,9 @@ mod tests {
 
     #[test]
     fn csv_to_cql_frozen_stripped() {
-        // frozen<set<uuid>> should strip frozen wrapper → set<uuid> → Text fallback
-        let v = csv_str_to_cql_value("{uuid1, uuid2}", "frozen<set<uuid>>", "").unwrap();
-        assert!(matches!(v, CqlValue::Text(_)));
+        let u = "c37d661d-7e61-49ea-96a5-68c34e83db3a";
+        let v = csv_str_to_cql_value(&format!("{{{u}}}"), "frozen<set<uuid>>", "").unwrap();
+        assert_eq!(v, CqlValue::Set(vec![CqlValue::Uuid(u.parse().unwrap())]));
     }
 
     #[test]

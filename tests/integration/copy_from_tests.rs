@@ -562,3 +562,292 @@ fn copy_from_numprocesses_parallel() {
 
     drop_test_keyspace(scylla, &ks);
 }
+
+// ---------------------------------------------------------------------------
+// Typed collection, tuple, UDT and vector import (#196, #197, #210)
+// ---------------------------------------------------------------------------
+
+/// Run `stmt` through cqlsh-rs and return (stdout, stderr).
+fn run_cqlsh(scylla: &ScyllaContainer, stmt: &str) -> (String, String) {
+    let out = cqlsh_cmd(scylla)
+        .args(["-e", stmt])
+        .output()
+        .expect("failed to run cqlsh-rs");
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Create `src` and `dst` with `columns`, fill `src` with `inserts` (each the
+/// VALUES of one row), COPY `src` TO a CSV and FROM it into `dst`, then assert
+/// that both tables hold the same rows.
+fn round_trip(
+    scylla: &ScyllaContainer,
+    ks: &str,
+    columns: &str,
+    inserts: &[&str],
+    from_options: &str,
+) {
+    for t in ["src", "dst"] {
+        execute_cql(scylla, &format!("CREATE TABLE {ks}.{t} ({columns})")).success();
+    }
+    // The first word of each column definition; commas in `map<a, b>` don't count.
+    let mut depth = 0;
+    let names: Vec<&str> = columns
+        .split(|c| {
+            depth += (c == '<') as i32 - (c == '>') as i32;
+            c == ',' && depth == 0
+        })
+        .filter_map(|def| def.split_whitespace().next())
+        .collect();
+    let names = names.join(", ");
+    for values in inserts {
+        execute_cql_direct(
+            scylla,
+            &format!("INSERT INTO {ks}.src ({names}) VALUES ({values})"),
+        );
+    }
+    let tmp = tempfile::NamedTempFile::new().expect("failed to create temp file");
+    let csv_path = tmp.path().to_str().unwrap();
+    let (_, err) = run_cqlsh(scylla, &format!("COPY {ks}.src TO '{csv_path}'"));
+    assert!(err.is_empty(), "COPY TO failed: {err}");
+    let csv = fs::read_to_string(csv_path).unwrap();
+
+    let (out, err) = run_cqlsh(
+        scylla,
+        &format!("COPY {ks}.dst FROM '{csv_path}'{from_options}"),
+    );
+    assert!(
+        out.contains(&format!("{} rows imported", inserts.len())),
+        "COPY FROM failed for CSV:\n{csv}\nstdout: {out}\nstderr: {err}"
+    );
+    let src = execute_cql_output_direct(scylla, &format!("SELECT * FROM {ks}.src"));
+    let dst = execute_cql_output_direct(scylla, &format!("SELECT * FROM {ks}.dst"));
+    assert_eq!(src, dst, "tables differ after round trip of CSV:\n{csv}");
+}
+
+const COLLECTION_COLUMNS: &str = "id int PRIMARY KEY, \
+    l list<int>, s set<text>, m map<timestamp, text>, t tuple<int, text, boolean>, \
+    fl frozen<list<double>>, fs frozen<set<frozen<set<inet>>>>, \
+    fm frozen<map<frozen<map<int, int>>, frozen<list<text>>>>, ft frozen<tuple<float, date, time>>, \
+    lu list<uuid>, mb map<blob, boolean>";
+
+const COLLECTION_ROWS: [&str; 3] = [
+    "1, [1, 2, 3], {'a', 'b, c', 'it''s'}, \
+     {'2005-07-14 12:30:00+0000': '1', '2005-07-14 13:30:00.123+0000': '2'}, \
+     (1, 'x', true), [1.5, -2.25, 3.141592653589793], {{'127.0.0.1'}, {'127.0.0.1', '::1'}}, \
+     {{1: 1, 2: 2}: ['p', 'q']}, (0.5, '2020-01-02', '10:11:12.5'), \
+     [c37d661d-7e61-49ea-96a5-68c34e83db3a], {0xbeef: false}",
+    "2, [], {}, {}, (2, null, null), [], {}, {}, (null, null, null), [], {}",
+    "3, null, null, null, null, null, null, null, null, null, null",
+];
+
+/// list, set, map and tuple, plain and frozen, round-trip through COPY.
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_round_trip_collections() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_rt_coll");
+    round_trip(scylla, &ks, COLLECTION_COLUMNS, &COLLECTION_ROWS, "");
+    drop_test_keyspace(scylla, &ks);
+}
+
+/// The same round trip through unprepared INSERTs with CQL literals.
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_round_trip_collections_unprepared() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_rt_coll_unp");
+    round_trip(
+        scylla,
+        &ks,
+        COLLECTION_COLUMNS,
+        &COLLECTION_ROWS,
+        " WITH PREPAREDSTATEMENTS = false",
+    );
+    drop_test_keyspace(scylla, &ks);
+}
+
+/// UDTs, nested and inside collections, round-trip through COPY.
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_round_trip_udt() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_rt_udt");
+    execute_cql(
+        scylla,
+        &format!(r#"CREATE TYPE {ks}.name_type (firstname text, "LastName" text)"#),
+    )
+    .success();
+    execute_cql(
+        scylla,
+        &format!(
+            "CREATE TYPE {ks}.address_type \
+             (name frozen<name_type>, number int, street text, phones set<text>)"
+        ),
+    )
+    .success();
+    let rows = [
+        r#"1, {name: {firstname: 'a', "LastName": 'b'}, number: 1, street: 's, 1', phones: {'1 2', '3'}},
+           [[{number: 2}], [{name: {firstname: 'c'}, street: 'it''s'}]]"#,
+        "2, null, null",
+    ];
+    for options in ["", " WITH PREPAREDSTATEMENTS = false"] {
+        execute_cql_direct(scylla, &format!("DROP TABLE IF EXISTS {ks}.src"));
+        execute_cql_direct(scylla, &format!("DROP TABLE IF EXISTS {ks}.dst"));
+        round_trip(
+            scylla,
+            &ks,
+            "id int PRIMARY KEY, a frozen<address_type>, \
+             l frozen<list<frozen<list<frozen<address_type>>>>>",
+            &rows,
+            options,
+        );
+    }
+    drop_test_keyspace(scylla, &ks);
+}
+
+/// Create `{ks}.{table}` with a vector column; false when the server has no
+/// vector type (ScyllaDB before 2025.4).
+fn create_vector_table(scylla: &ScyllaContainer, ks: &str, table: &str, typ: &str) -> bool {
+    let (_, err) = run_cqlsh(
+        scylla,
+        &format!("CREATE TABLE {ks}.{table} (id int PRIMARY KEY, v {typ})"),
+    );
+    if !err.is_empty() {
+        eprintln!("SKIP: server has no vector type: {err}");
+    }
+    err.is_empty()
+}
+
+/// Import a vector CSV in the format Python cqlsh's COPY TO writes.
+fn import_vectors(
+    scylla: &ScyllaContainer,
+    ks: &str,
+    table: &str,
+    lines: &[&str],
+    options: &str,
+) -> (String, String) {
+    let mut tmp = tempfile::NamedTempFile::new().expect("failed to create temp file");
+    for line in lines {
+        writeln!(tmp, "{line}").unwrap();
+    }
+    tmp.flush().unwrap();
+    let csv_path = tmp.path().to_str().unwrap().to_string();
+    run_cqlsh(
+        scylla,
+        &format!("COPY {ks}.{table} FROM '{csv_path}'{options}"),
+    )
+}
+
+/// `vector<float, 3>` in the Python cqlsh format imports, prepared or not.
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_vector_python_format() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_vec_py");
+    for (table, options) in [("p", ""), ("u", " WITH PREPAREDSTATEMENTS = false")] {
+        if !create_vector_table(scylla, &ks, table, "vector<float, 3>") {
+            break;
+        }
+        let (out, err) = import_vectors(
+            scylla,
+            &ks,
+            table,
+            &["1,\"[0.1, 0.2, 0.3]\"", "2,\"[1.5, -2, 3.25]\""],
+            options,
+        );
+        assert!(
+            out.contains("2 rows imported"),
+            "stdout: {out}\nstderr: {err}"
+        );
+        let rows =
+            execute_cql_output_direct(scylla, &format!("SELECT v FROM {ks}.{table} WHERE id = 2"));
+        assert!(rows.contains("1.5") && rows.contains("3.25"), "{rows}");
+    }
+    drop_test_keyspace(scylla, &ks);
+}
+
+/// A row with the wrong vector dimension is rejected on its own.
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_vector_wrong_dimension() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_vec_dim");
+    if create_vector_table(scylla, &ks, "t", "vector<float, 3>") {
+        let (out, err) = import_vectors(
+            scylla,
+            &ks,
+            "t",
+            &["1,\"[1, 2, 3]\"", "2,\"[1, 2]\"", "3,\"[4, 5, 6]\""],
+            "",
+        );
+        assert!(
+            out.contains("2 rows imported"),
+            "stdout: {out}\nstderr: {err}"
+        );
+        assert!(
+            err.contains("Invalid vector with 2 elements, expected 3 elements"),
+            "{err}"
+        );
+        let count = execute_cql_output_direct(scylla, &format!("SELECT count(*) FROM {ks}.t"));
+        assert!(count.lines().any(|l| l.trim() == "2"), "{count}");
+    }
+    drop_test_keyspace(scylla, &ks);
+}
+
+/// `vector<text, 2>` elements may hold a quoted comma and an escaped quote.
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_vector_text() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_vec_txt");
+    if create_vector_table(scylla, &ks, "t", "vector<text, 2>") {
+        let (out, err) = import_vectors(scylla, &ks, "t", &[r#"1,"['a,b', 'it''s']""#], "");
+        assert!(
+            out.contains("1 rows imported"),
+            "stdout: {out}\nstderr: {err}"
+        );
+        let rows = execute_cql_output_direct(scylla, &format!("SELECT v FROM {ks}.t"));
+        assert!(rows.contains("a,b") && rows.contains("it's"), "{rows}");
+    }
+    drop_test_keyspace(scylla, &ks);
+}
+
+/// `vector<float, 3>` round-trips through COPY TO and COPY FROM.
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_round_trip_vector() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_rt_vec");
+    if create_vector_table(scylla, &ks, "probe", "vector<float, 3>") {
+        let rows: Vec<String> = (0..50)
+            .map(|i| format!("{i}, [{i}.5, -{i}, 0.{i}]"))
+            .collect();
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        // Needs vector COPY TO formatting (#196 section 1); before it the CSV
+        // holds Rust Debug output that no cqlsh can import.
+        execute_cql_direct(
+            scylla,
+            &format!("INSERT INTO {ks}.probe (id, v) VALUES (0, [1, 2, 3])"),
+        );
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        run_cqlsh(
+            scylla,
+            &format!("COPY {ks}.probe TO '{}'", tmp.path().display()),
+        );
+        if fs::read_to_string(tmp.path()).unwrap().contains("Vector(") {
+            eprintln!("SKIP: COPY TO does not format vectors yet (#196)");
+        } else {
+            round_trip(
+                scylla,
+                &ks,
+                "id int PRIMARY KEY, v vector<float, 3>",
+                &rows,
+                "",
+            );
+        }
+    }
+    drop_test_keyspace(scylla, &ks);
+}

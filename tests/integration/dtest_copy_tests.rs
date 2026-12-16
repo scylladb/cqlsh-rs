@@ -1438,3 +1438,77 @@ fn test_copy_after_use_folded_and_quoted_keyspace() {
     execute_cql(scylla, &format!("DROP KEYSPACE {mixed}")).success();
     drop_test_keyspace(scylla, &ks);
 }
+
+// ---------------------------------------------------------------------------
+// test_all_datatypes_round_trip — every CQL type through COPY TO / TRUNCATE /
+// COPY FROM (CASSANDRA-9302)
+// ---------------------------------------------------------------------------
+
+/// Port of dtest `all_datatypes_prepare`: create the UDTs and `testdatatype`
+/// and insert its one row.
+fn all_datatypes_prepare(scylla: &ScyllaContainer, ks: &str) {
+    for stmt in [
+        format!("CREATE TYPE {ks}.name_type (firstname text, lastname text)"),
+        format!(
+            "CREATE TYPE {ks}.address_type \
+             (name frozen<name_type>, number int, street text, phones set<text>)"
+        ),
+        format!(
+            "CREATE TABLE {ks}.testdatatype (
+                a ascii PRIMARY KEY, b bigint, c blob, d boolean, e decimal, f double,
+                g float, h inet, i int, j text, k timestamp, l timeuuid, m uuid,
+                n varchar, o varint, p list<int>, q set<text>, r map<timestamp, text>,
+                s tuple<int, text, boolean>, t frozen<address_type>,
+                u frozen<list<list<address_type>>>,
+                v frozen<map<map<int,int>,set<text>>>, w frozen<set<set<inet>>>)"
+        ),
+    ] {
+        execute_cql(scylla, &stmt).success();
+    }
+    let addr = |n: u8, phones: &str| {
+        format!(
+            "{{name: {{firstname: 'name{n}', lastname: 'last{n}'}}, number: {n}, \
+             street: 'street {n}', phones: {phones}}}"
+        )
+    };
+    let (p1, p2) = ("{'1111 2222', '3333 4444'}", "{'5555 6666', '7777 8888'}");
+    let (a1, a2, a3, a4) = (addr(1, p1), addr(2, p2), addr(3, p1), addr(4, p2));
+    execute_cql_direct(
+        scylla,
+        &format!(
+            "INSERT INTO {ks}.testdatatype (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w)
+             VALUES ('ascii', 1099511627776, 0xbeef, true, 3.14, 2.444, 1.1, '127.0.0.1', 25,
+                     'ヽ(`ー`)/', '2005-07-14 12:30:00+0000', now(), uuid(), 'asdf',
+                     36893488147419103232, [1, 2, 3], {{'3', '2', '1'}},
+                     {{'2005-07-14 12:30:00+0000': '1', '2005-07-14 13:30:00+0000': '2'}},
+                     (1, '1', true), {a1}, [[{a1}, {a2}], [{a3}, {a4}]],
+                     {{{{1: 1, 2: 2}}: {{'1', '2', '3'}}}},
+                     {{{{'127.0.0.1'}}, {{'127.0.0.1', '127.0.0.2'}}}})"
+        ),
+    );
+}
+
+#[test]
+#[ignore = "requires Docker"]
+fn test_all_datatypes_round_trip() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "dt_all_types_rt");
+    all_datatypes_prepare(scylla, &ks);
+
+    let tmp = tempfile::NamedTempFile::new().expect("failed to create temp file");
+    let csv_path = tmp.path().to_str().unwrap();
+    run_copy(scylla, &format!("COPY {ks}.testdatatype TO '{csv_path}'"));
+    let query = format!("SELECT * FROM {ks}.testdatatype");
+    let exported = execute_cql_output_direct(scylla, &query);
+
+    execute_cql_direct(scylla, &format!("TRUNCATE {ks}.testdatatype"));
+    run_copy(scylla, &format!("COPY {ks}.testdatatype FROM '{csv_path}'"));
+
+    assert_eq!(
+        execute_cql_output_direct(scylla, &query),
+        exported,
+        "CSV:\n{}",
+        fs::read_to_string(csv_path).unwrap()
+    );
+    drop_test_keyspace(scylla, &ks);
+}
