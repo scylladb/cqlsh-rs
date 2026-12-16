@@ -52,6 +52,7 @@ jobs:
       !contains(github.event.pull_request.labels.*.name, 'skip-docker-image-tests')
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: ./.github/actions/docker-hub-mirror
 
       # ---------------------------------------------------------------------
       # Image under test: either an existing tag (manual dispatch with the

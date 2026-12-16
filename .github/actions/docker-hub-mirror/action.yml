@@ -1,0 +1,20 @@
+name: Docker Hub mirror
+description: >-
+  Pull Docker Hub images through mirror.gcr.io, falling back to Docker Hub.
+  Anonymous Docker Hub pulls from shared GitHub runner IPs hit rate limits
+  (429, or a misleading 401 "incorrect username or password"); CI does not
+  log in to Docker Hub. Covers `docker run`/`docker pull` and plain
+  `docker build`; buildx docker-container builders need the same mirror in
+  setup-buildx-action's buildkitd-config-inline.
+
+runs:
+  using: composite
+  steps:
+    - name: Use mirror.gcr.io as Docker Hub registry mirror
+      shell: bash
+      run: |
+        conf=/etc/docker/daemon.json
+        current=$(sudo cat "$conf" 2>/dev/null || echo '{}')
+        echo "$current" | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee "$conf" > /dev/null
+        sudo systemctl restart docker
+        docker info --format '{{ .RegistryConfig.Mirrors }}'

@@ -145,6 +145,7 @@ jobs:
             db_env: "-e CASSANDRA_DC=datacenter1 -e JVM_EXTRA_OPTS=-Dcassandra.enable_materialized_views=true"
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: ./.github/actions/docker-hub-mirror
       # ponytail: pinned since stable moved to Rust 1.100, where every
       # assert_cmd test under cargo-tarpaulin 0.35.4 panics with
       # CARGO_BIN_EXE_cqlsh-rs unset. Back to @stable once a newer tarpaulin
@@ -218,6 +219,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: ./.github/actions/docker-hub-mirror
       # ponytail: pinned since stable moved to Rust 1.100, where every
       # assert_cmd test under cargo-tarpaulin 0.35.4 panics with
       # CARGO_BIN_EXE_cqlsh-rs unset. Back to @stable once a newer tarpaulin
@@ -717,6 +719,12 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+        with:
+          # Pull Docker Hub base images through mirror.gcr.io (falls back to
+          # Docker Hub); see .github/actions/docker-hub-mirror.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
@@ -863,6 +871,12 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+        with:
+          # Pull Docker Hub base images through mirror.gcr.io (falls back to
+          # Docker Hub); see .github/actions/docker-hub-mirror.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
