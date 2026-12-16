@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.21](https://github.com/scylladb/cqlsh-rs/compare/v0.5.20...v0.5.21) - 2026-12-16
+
+### Other
+
+- pull Docker Hub images through mirror.gcr.io
+- *(homebrew)* point formula at v0.5.20 [skip ci]
+
 ## [0.5.20](https://github.com/scylladb/cqlsh-rs/compare/v0.5.19...v0.5.20) - 2026-12-16
 
 ### Other
