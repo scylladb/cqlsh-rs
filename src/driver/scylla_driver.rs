@@ -502,6 +502,34 @@ impl ScyllaDriver {
             *self.last_trace_id.lock().unwrap() = Some(trace_id);
         }
     }
+
+    /// Fetch table metadata for a keyspace, optionally limited to one table.
+    ///
+    /// Two queries (tables + columns) sent concurrently, so the round trips do
+    /// not grow with the number of tables (#224).
+    async fn fetch_tables(
+        &self,
+        keyspace: &str,
+        table: Option<&str>,
+    ) -> Result<Vec<TableMetadata>> {
+        let mut filter = format!("keyspace_name = '{}'", keyspace.replace('\'', "''"));
+        if let Some(t) = table {
+            filter.push_str(&format!(" AND table_name = '{}'", t.replace('\'', "''")));
+        }
+        let tables_query = format!(
+            "SELECT table_name, {} FROM system_schema.tables WHERE {filter}",
+            TABLE_PROPERTY_NAMES.join(", ")
+        );
+        let columns_query = format!(
+            "SELECT table_name, column_name, type, kind, position, clustering_order \
+             FROM system_schema.columns WHERE {filter}"
+        );
+        let (tables, columns) = tokio::try_join!(
+            self.execute_unpaged(&tables_query),
+            self.execute_unpaged(&columns_query)
+        )?;
+        Ok(build_table_metadata(keyspace, &tables, &columns))
+    }
 }
 
 #[async_trait]
@@ -860,143 +888,7 @@ impl CqlDriver for ScyllaDriver {
     }
 
     async fn get_tables(&self, keyspace: &str) -> Result<Vec<TableMetadata>> {
-        let ks_escaped = keyspace.replace('\'', "''");
-
-        let result = self
-            .execute_unpaged(&format!(
-                "SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks_escaped}'"
-            ))
-            .await?;
-
-        let mut tables = Vec::new();
-        for row in &result.rows {
-            let table_name = row.get(0).and_then(cql_value_to_string).unwrap_or_default();
-            let tbl_escaped = table_name.replace('\'', "''");
-
-            let col_result = self
-                .execute_unpaged(&format!(
-                    "SELECT column_name, type, kind, position, clustering_order \
-                     FROM system_schema.columns \
-                     WHERE keyspace_name = '{ks_escaped}' AND table_name = '{tbl_escaped}'"
-                ))
-                .await?;
-
-            let mut pk_cols: Vec<(i32, String, String)> = Vec::new();
-            let mut ck_cols: Vec<(i32, String, String, String)> = Vec::new();
-            let mut regular_cols: Vec<(String, String)> = Vec::new();
-
-            for col_row in &col_result.rows {
-                let col_name = col_row
-                    .get_by_name("column_name", &col_result.columns)
-                    .map(|v| v.to_string())
-                    .unwrap_or_default();
-                let col_type = col_row
-                    .get_by_name("type", &col_result.columns)
-                    .map(|v| v.to_string())
-                    .unwrap_or_default();
-                let kind = col_row
-                    .get_by_name("kind", &col_result.columns)
-                    .map(|v| v.to_string())
-                    .unwrap_or_default();
-                let position = col_row
-                    .get_by_name("position", &col_result.columns)
-                    .and_then(|v| v.to_string().parse::<i32>().ok())
-                    .unwrap_or(0);
-                let clustering_order = col_row
-                    .get_by_name("clustering_order", &col_result.columns)
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "none".to_string());
-
-                match kind.as_str() {
-                    "partition_key" => pk_cols.push((position, col_name, col_type)),
-                    "clustering" => ck_cols.push((position, col_name, col_type, clustering_order)),
-                    _ => regular_cols.push((col_name, col_type)),
-                }
-            }
-
-            pk_cols.sort_by_key(|c| c.0);
-            ck_cols.sort_by_key(|c| c.0);
-
-            let partition_key: Vec<String> = pk_cols.iter().map(|c| c.1.clone()).collect();
-            let clustering_key: Vec<String> = ck_cols.iter().map(|c| c.1.clone()).collect();
-            let clustering_order: Vec<String> = ck_cols
-                .iter()
-                .map(|c| {
-                    let order = c.3.to_uppercase();
-                    if order == "NONE" || order.is_empty() {
-                        "ASC".to_string()
-                    } else {
-                        order
-                    }
-                })
-                .collect();
-
-            let mut columns: Vec<ColumnMetadata> = Vec::new();
-            for (_, name, typ) in &pk_cols {
-                columns.push(ColumnMetadata {
-                    name: name.clone(),
-                    type_name: typ.clone(),
-                });
-            }
-            for (_, name, typ, _) in &ck_cols {
-                columns.push(ColumnMetadata {
-                    name: name.clone(),
-                    type_name: typ.clone(),
-                });
-            }
-            for (name, typ) in &regular_cols {
-                columns.push(ColumnMetadata {
-                    name: name.clone(),
-                    type_name: typ.clone(),
-                });
-            }
-
-            let props_result = self
-                .execute_unpaged(&format!(
-                    "SELECT bloom_filter_fp_chance, caching, comment, compaction, compression, \
-                     crc_check_chance, default_time_to_live, gc_grace_seconds, \
-                     max_index_interval, memtable_flush_period_in_ms, min_index_interval, \
-                     speculative_retry \
-                     FROM system_schema.tables \
-                     WHERE keyspace_name = '{ks_escaped}' AND table_name = '{tbl_escaped}'"
-                ))
-                .await?;
-
-            let mut properties = std::collections::BTreeMap::new();
-            if let Some(props_row) = props_result.rows.first() {
-                let prop_names = [
-                    "bloom_filter_fp_chance",
-                    "caching",
-                    "comment",
-                    "compaction",
-                    "compression",
-                    "crc_check_chance",
-                    "default_time_to_live",
-                    "gc_grace_seconds",
-                    "max_index_interval",
-                    "memtable_flush_period_in_ms",
-                    "min_index_interval",
-                    "speculative_retry",
-                ];
-                for prop_name in &prop_names {
-                    if let Some(val) = props_row.get_by_name(prop_name, &props_result.columns) {
-                        properties.insert(prop_name.to_string(), val.to_string());
-                    }
-                }
-            }
-
-            tables.push(TableMetadata {
-                keyspace: keyspace.to_string(),
-                name: table_name,
-                columns,
-                partition_key,
-                clustering_key,
-                clustering_order,
-                properties,
-            });
-        }
-
-        Ok(tables)
+        self.fetch_tables(keyspace, None).await
     }
 
     async fn get_table_metadata(
@@ -1004,8 +896,11 @@ impl CqlDriver for ScyllaDriver {
         keyspace: &str,
         table: &str,
     ) -> Result<Option<TableMetadata>> {
-        let tables = self.get_tables(keyspace).await?;
-        Ok(tables.into_iter().find(|t| t.name == table))
+        Ok(self
+            .fetch_tables(keyspace, Some(table))
+            .await?
+            .into_iter()
+            .next())
     }
 
     async fn get_udts(&self, keyspace: &str) -> Result<Vec<UdtMetadata>> {
@@ -1152,6 +1047,122 @@ impl CqlDriver for ScyllaDriver {
     }
 }
 
+/// Table properties read from `system_schema.tables` for DESCRIBE output.
+const TABLE_PROPERTY_NAMES: [&str; 12] = [
+    "bloom_filter_fp_chance",
+    "caching",
+    "comment",
+    "compaction",
+    "compression",
+    "crc_check_chance",
+    "default_time_to_live",
+    "gc_grace_seconds",
+    "max_index_interval",
+    "memtable_flush_period_in_ms",
+    "min_index_interval",
+    "speculative_retry",
+];
+
+/// Assemble `TableMetadata` from one `system_schema.tables` result and one
+/// `system_schema.columns` result covering the same keyspace.
+///
+/// Column rows whose table is not in `tables` (materialized views, including
+/// the views ScyllaDB creates behind secondary indexes) are ignored.
+fn build_table_metadata(
+    keyspace: &str,
+    tables: &CqlResult,
+    columns: &CqlResult,
+) -> Vec<TableMetadata> {
+    type PkCol = (i32, String, String);
+    type CkCol = (i32, String, String, String);
+    type Cols = (Vec<PkCol>, Vec<CkCol>, Vec<(String, String)>);
+
+    let mut by_name: HashMap<String, Cols> = HashMap::new();
+    for row in &columns.rows {
+        let get = |name: &str| row.get_by_name(name, &columns.columns);
+        let table_name = get("table_name")
+            .and_then(cql_value_to_string)
+            .unwrap_or_default();
+        let col_name = get("column_name")
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let col_type = get("type").map(|v| v.to_string()).unwrap_or_default();
+        let kind = get("kind").map(|v| v.to_string()).unwrap_or_default();
+        let position = get("position")
+            .and_then(|v| v.to_string().parse::<i32>().ok())
+            .unwrap_or(0);
+        let clustering_order = get("clustering_order")
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "none".to_string());
+
+        let (pk, ck, regular) = by_name.entry(table_name).or_default();
+        match kind.as_str() {
+            "partition_key" => pk.push((position, col_name, col_type)),
+            "clustering" => ck.push((position, col_name, col_type, clustering_order)),
+            _ => regular.push((col_name, col_type)),
+        }
+    }
+
+    tables
+        .rows
+        .iter()
+        .map(|row| {
+            let name = row
+                .get_by_name("table_name", &tables.columns)
+                .and_then(cql_value_to_string)
+                .unwrap_or_default();
+
+            let mut properties = std::collections::BTreeMap::new();
+            for prop in TABLE_PROPERTY_NAMES {
+                if let Some(val) = row.get_by_name(prop, &tables.columns) {
+                    properties.insert(prop.to_string(), val.to_string());
+                }
+            }
+
+            let (mut pk, mut ck, regular) = by_name.remove(&name).unwrap_or_default();
+            pk.sort_by_key(|c| c.0);
+            ck.sort_by_key(|c| c.0);
+
+            let clustering_order = ck
+                .iter()
+                .map(|c| {
+                    let order = c.3.to_uppercase();
+                    if order == "NONE" || order.is_empty() {
+                        "ASC".to_string()
+                    } else {
+                        order
+                    }
+                })
+                .collect();
+            let partition_key = pk.iter().map(|c| c.1.clone()).collect();
+            let clustering_key = ck.iter().map(|c| c.1.clone()).collect();
+            let columns = pk
+                .into_iter()
+                .map(|(_, name, type_name)| ColumnMetadata { name, type_name })
+                .chain(
+                    ck.into_iter()
+                        .map(|(_, name, type_name, _)| ColumnMetadata { name, type_name }),
+                )
+                .chain(
+                    regular
+                        .into_iter()
+                        .map(|(name, type_name)| ColumnMetadata { name, type_name }),
+                )
+                .collect();
+
+            TableMetadata {
+                keyspace: keyspace.to_string(),
+                name,
+                columns,
+                partition_key,
+                clustering_key,
+                clustering_order,
+                properties,
+            }
+        })
+        .collect()
+}
+
 /// Helper: extract a string from a CqlValue.
 fn cql_value_to_string(v: &CqlValue) -> Option<String> {
     match v {
@@ -1287,6 +1298,78 @@ mod tests {
                 ],
             }
         );
+    }
+
+    fn text_result(columns: &[&str], rows: &[&[&str]]) -> CqlResult {
+        CqlResult {
+            columns: columns
+                .iter()
+                .map(|c| CqlColumn {
+                    name: c.to_string(),
+                    type_name: "text".to_string(),
+                })
+                .collect(),
+            rows: rows
+                .iter()
+                .map(|r| CqlRow {
+                    values: r.iter().map(|v| CqlValue::Text(v.to_string())).collect(),
+                })
+                .collect(),
+            has_rows: true,
+            tracing_id: None,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn build_table_metadata_groups_columns_by_table() {
+        let tables = text_result(&["table_name", "comment"], &[&["t1", "c1"], &["t2", ""]]);
+        // Rows arrive clustered by (table_name, column_name), not by position.
+        let columns = text_result(
+            &[
+                "table_name",
+                "column_name",
+                "type",
+                "kind",
+                "position",
+                "clustering_order",
+            ],
+            &[
+                &["mv1", "w", "int", "partition_key", "0", "none"],
+                &["t1", "a", "int", "partition_key", "1", "none"],
+                &["t1", "b", "int", "partition_key", "0", "none"],
+                &["t1", "c", "int", "clustering", "1", "asc"],
+                &["t1", "d", "int", "clustering", "0", "desc"],
+                &["t1", "v", "text", "regular", "-1", "none"],
+                &["t2", "id", "int", "partition_key", "0", "none"],
+            ],
+        );
+
+        let got = build_table_metadata("ks", &tables, &columns);
+        assert_eq!(got.len(), 2, "views must not become tables");
+
+        let t1 = &got[0];
+        assert_eq!(t1.keyspace, "ks");
+        assert_eq!(t1.name, "t1");
+        assert_eq!(t1.partition_key, ["b", "a"]);
+        assert_eq!(t1.clustering_key, ["d", "c"]);
+        assert_eq!(t1.clustering_order, ["DESC", "ASC"]);
+        let names: Vec<_> = t1.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["b", "a", "d", "c", "v"]);
+        assert_eq!(t1.properties.get("comment").map(String::as_str), Some("c1"));
+
+        assert_eq!(got[1].name, "t2");
+        assert_eq!(got[1].partition_key, ["id"]);
+        assert!(got[1].clustering_key.is_empty());
+    }
+
+    #[test]
+    fn build_table_metadata_table_without_column_rows() {
+        let tables = text_result(&["table_name"], &[&["t1"]]);
+        let columns = text_result(&["table_name", "column_name", "kind"], &[]);
+        let got = build_table_metadata("ks", &tables, &columns);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].columns.is_empty());
     }
 
     #[test]
