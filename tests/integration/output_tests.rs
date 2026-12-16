@@ -874,6 +874,41 @@ fn test_tty_flag_enables_banner_with_piped_stdin() {
     );
 }
 
+/// EXIT/QUIT must save history like Ctrl-D (#207). rustyline only records and
+/// saves history on a real TTY, so the REPL runs under util-linux `script`.
+#[test]
+#[ignore = "requires Docker"]
+#[cfg(target_os = "linux")]
+fn test_exit_and_quit_save_history() {
+    let scylla = get_scylla();
+    let bin = assert_cmd::cargo::cargo_bin!("cqlsh-rs");
+
+    for cmd in ["EXIT", "QUIT"] {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("cql_history");
+        let repl = format!(
+            "{} --no-color {} {}",
+            bin.display(),
+            scylla.host,
+            scylla.port
+        );
+        let output = assert_cmd::Command::new("timeout")
+            .args(["60", "script", "-qec", &repl, "/dev/null"])
+            .env("CQL_HISTORY", &history)
+            .write_stdin(format!("USE system;\r{cmd}\r"))
+            .output()
+            .expect("failed to run cqlsh-rs under script");
+
+        assert!(output.status.success(), "{cmd}: {output:?}");
+        let saved = std::fs::read_to_string(&history)
+            .unwrap_or_else(|e| panic!("{cmd}: history not written: {e}"));
+        assert!(
+            saved.contains("USE system;"),
+            "{cmd}: history missing statement: {saved}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // DESCRIBE snapshot tests — lock down DDL output format
 // ---------------------------------------------------------------------------

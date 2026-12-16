@@ -223,9 +223,15 @@ pub async fn run(session: &mut CqlSession, config: &MergedConfig) -> Result<()> 
             Ok(line) => {
                 // BUG-5 fix: Split pasted multi-line input into individual
                 // lines so each is processed separately.
-                let lines: Vec<&str> = line.split('\n').collect();
-                for sub_line in lines {
-                    process_line(sub_line, &mut stmt_parser, session, config, &mut shell).await;
+                let mut quit = false;
+                for sub_line in line.split('\n') {
+                    if process_line(sub_line, &mut stmt_parser, session, config, &mut shell).await {
+                        quit = true;
+                        break;
+                    }
+                }
+                if quit {
+                    break;
                 }
             }
             Err(ReadlineError::Interrupted) => {
@@ -251,21 +257,29 @@ pub async fn run(session: &mut CqlSession, config: &MergedConfig) -> Result<()> 
     Ok(())
 }
 
+/// True for QUIT/EXIT (case-insensitive, optional trailing semicolon).
+fn is_quit(input: &str) -> bool {
+    let cmd = input.trim();
+    let cmd = cmd.strip_suffix(';').unwrap_or(cmd).trim_end();
+    cmd.eq_ignore_ascii_case("QUIT") || cmd.eq_ignore_ascii_case("EXIT")
+}
+
 /// Process a single line of input through the REPL pipeline.
 ///
 /// Handles shell command detection, incremental parsing, and dispatch.
+/// Returns true when QUIT/EXIT was entered, so the loop can stop and save history.
 async fn process_line(
     line: &str,
     stmt_parser: &mut StatementParser,
     session: &mut CqlSession,
     config: &MergedConfig,
     shell: &mut ShellState,
-) {
+) -> bool {
     let trimmed = line.trim();
 
     // On an empty primary prompt, just show the prompt again
     if stmt_parser.is_empty() && trimmed.is_empty() {
-        return;
+        return false;
     }
 
     // Shell commands are complete without semicolons (only on first line)
@@ -273,16 +287,23 @@ async fn process_line(
         // Strip trailing semicolon before dispatch — is_shell_command tolerates
         // the semicolon for detection, but handlers expect clean input.
         let clean = trimmed.strip_suffix(';').unwrap_or(trimmed).trim_end();
+        if is_quit(clean) {
+            return true;
+        }
         dispatch_input(session, config, shell, clean).await;
-        return;
+        return false;
     }
 
     // Feed line to the incremental parser
     if let ParseResult::Complete(statements) = stmt_parser.feed_line(line) {
         for stmt in statements {
+            if is_quit(&stmt) {
+                return true;
+            }
             dispatch_input(session, config, shell, &stmt).await;
         }
     }
+    false
 }
 
 /// Dispatch a complete input line/statement to the session.
@@ -298,11 +319,6 @@ fn dispatch_input<'a>(
     Box::pin(async move {
         let trimmed = input.trim();
         let upper = trimmed.to_uppercase();
-
-        // Handle QUIT/EXIT
-        if upper == "QUIT" || upper == "EXIT" {
-            std::process::exit(0);
-        }
 
         // Handle HELP [topic]
         if upper == "HELP" || upper == "?" || upper.starts_with("HELP ") {
@@ -992,6 +1008,10 @@ fn execute_source<'a>(
             // Check if it's a shell command on a fresh line
             let trimmed = line.trim();
             if parser.is_empty() && !trimmed.is_empty() && parser::is_shell_command(trimmed) {
+                // QUIT/EXIT ends the sourced file only, like Python cqlsh's sub-shell.
+                if is_quit(trimmed) {
+                    return;
+                }
                 dispatch_input(session, config, shell, trimmed).await;
                 continue;
             }
@@ -999,6 +1019,9 @@ fn execute_source<'a>(
             match parser.feed_line(&line) {
                 ParseResult::Complete(statements) => {
                     for stmt in statements {
+                        if is_quit(&stmt) {
+                            return;
+                        }
                         dispatch_input(session, config, shell, &stmt).await;
                     }
                 }
@@ -1038,6 +1061,16 @@ mod tests {
     }
 
     // --- Helper function tests ---
+
+    #[test]
+    fn is_quit_detects_exit_and_quit() {
+        for s in ["EXIT", "quit", " Exit ", "QUIT;", "exit ;"] {
+            assert!(is_quit(s), "{s}");
+        }
+        for s in ["EXITS", "SELECT 1", "HELP EXIT", ""] {
+            assert!(!is_quit(s), "{s}");
+        }
+    }
 
     #[test]
     fn strip_quotes_double() {
