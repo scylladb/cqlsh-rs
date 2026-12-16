@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797455351075,
+  "lastUpdate": 1797458098609,
   "repoUrl": "https://github.com/scylladb/cqlsh-rs",
   "entries": {
     "Benchmark": [
@@ -15250,6 +15250,105 @@ window.BENCHMARK_DATA = {
           {
             "name": "format_csv_100",
             "value": 39069,
+            "unit": "ns"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "fruch@scylladb.com",
+            "name": "Israel Fruchter",
+            "username": "fruch"
+          },
+          "committer": {
+            "email": "israel.fruchter@gmail.com",
+            "name": "Israel Fruchter",
+            "username": "fruch"
+          },
+          "distinct": true,
+          "id": "c446932b52a98874a7650b1a6efa0f17848208b5",
+          "message": "ci: pull Docker Hub images through mirror.gcr.io\n\nAnonymous Docker Hub pulls from GitHub runners hit rate limits: on\n2026-12-16 every integration job of #225 and the Docker image job of #227\nfailed before any test ran, with 429 Too Many Requests or a misleading\n401 \"incorrect username or password\" from auth.docker.io. dockerstatus\nshowed no incident. CI does not log in to Docker Hub, and adding stored\nDocker Hub credentials is not an option.\n\nConfigure mirror.gcr.io (Google's public Docker Hub cache, no login) as a\nregistry mirror, which keeps Docker Hub as the fallback when the mirror\nmisses:\n- dockerd registry-mirrors, via a small composite action, for the jobs\n  that docker run / docker build (integration matrix, SSL + Auth, Docker\n  image tests); inlined in release.yml, whose job checks out the release\n  tag that may predate the action\n- buildkitd-config-inline mirrors for the buildx docker-container\n  builders of the multi-arch image jobs\n\nAll CI images (scylladb/scylla 2026.1/2025.1/6.2, cassandra 4.1/5.0,\nalpine 3.23) are served by mirror.gcr.io today; ghcr.io carries none of\nthem.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T23:47:05+02:00",
+          "tree_id": "c15508b9abcfe72d09c00818a26af348afa2112a",
+          "url": "https://github.com/scylladb/cqlsh-rs/commit/c446932b52a98874a7650b1a6efa0f17848208b5"
+        },
+        "date": 1797458097597,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cli_parse_args/no_args",
+            "value": 21919,
+            "unit": "ns"
+          },
+          {
+            "name": "cli_validate/valid_full",
+            "value": 2,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/empty",
+            "value": 2673,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/minimal",
+            "value": 7153,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/full",
+            "value": 48463,
+            "unit": "ns"
+          },
+          {
+            "name": "config_merge/full_merge",
+            "value": 641,
+            "unit": "ns"
+          },
+          {
+            "name": "end_to_end_startup/full",
+            "value": 110540,
+            "unit": "ns"
+          },
+          {
+            "name": "parse_multiline/6_lines",
+            "value": 5444,
+            "unit": "ns"
+          },
+          {
+            "name": "classify_input/empty",
+            "value": 10,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/10",
+            "value": 60486,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/100",
+            "value": 536420,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/1000",
+            "value": 5371300,
+            "unit": "ns"
+          },
+          {
+            "name": "format_expanded/rows/10",
+            "value": 8014,
+            "unit": "ns"
+          },
+          {
+            "name": "format_json_100",
+            "value": 39393,
+            "unit": "ns"
+          },
+          {
+            "name": "format_csv_100",
+            "value": 28453,
             "unit": "ns"
           }
         ]
