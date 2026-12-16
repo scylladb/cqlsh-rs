@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.20](https://github.com/scylladb/cqlsh-rs/compare/v0.5.19...v0.5.20) - 2026-12-16
+
+### Other
+
+- *(release)* run release-plz release before release-pr
+- *(release)* build darwin targets on macos-latest instead of macos-14
+
 ## [0.5.19](https://github.com/scylladb/cqlsh-rs/compare/v0.5.18...v0.5.19) - 2026-11-23
 
 ### Added
