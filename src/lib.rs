@@ -52,7 +52,11 @@ pub async fn run_cql_in_process(
         disable_history: true,
         execute: None,
         file: None,
-        connect_timeout: 10,
+        connect_timeout: config::resolve_connect_timeout(
+            None,
+            &config::EnvConfig::from_env(),
+            &CqlshrcConfig::default(),
+        ),
         request_timeout: 30,
         encoding: "utf-8".to_string(),
         cqlversion: None,

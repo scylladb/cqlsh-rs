@@ -373,6 +373,13 @@ impl EnvConfig {
     }
 }
 
+/// Connect timeout: CLI > env (`CQLSH_DEFAULT_CONNECT_TIMEOUT_SECONDS`) > cqlshrc > default.
+pub fn resolve_connect_timeout(cli: Option<u64>, env: &EnvConfig, cqlshrc: &CqlshrcConfig) -> u64 {
+    cli.or(env.connect_timeout)
+        .or(cqlshrc.connection.connect_timeout)
+        .unwrap_or(DEFAULT_CONNECT_TIMEOUT)
+}
+
 impl MergedConfig {
     /// Build a merged configuration from CLI args, environment, and cqlshrc.
     ///
@@ -429,12 +436,7 @@ impl MergedConfig {
             }
         };
 
-        // Connect timeout: CLI > env > cqlshrc > default
-        let connect_timeout = cli
-            .connect_timeout
-            .or(env.connect_timeout)
-            .or(cqlshrc.connection.connect_timeout)
-            .unwrap_or(DEFAULT_CONNECT_TIMEOUT);
+        let connect_timeout = resolve_connect_timeout(cli.connect_timeout, env, &cqlshrc);
 
         // Request timeout: CLI > env > cqlshrc > default
         let request_timeout = cli
@@ -819,6 +821,20 @@ max_trace_wait = 10.0
         assert_eq!(config.connect_timeout, DEFAULT_CONNECT_TIMEOUT);
         assert_eq!(config.request_timeout, DEFAULT_REQUEST_TIMEOUT);
         assert_eq!(config.encoding, "utf-8");
+    }
+
+    #[test]
+    fn resolve_connect_timeout_default_and_env() {
+        let cqlshrc = CqlshrcConfig::default();
+        assert_eq!(
+            resolve_connect_timeout(None, &EnvConfig::default(), &cqlshrc),
+            DEFAULT_CONNECT_TIMEOUT
+        );
+        let env = EnvConfig {
+            connect_timeout: Some(42),
+            ..Default::default()
+        };
+        assert_eq!(resolve_connect_timeout(None, &env, &cqlshrc), 42);
     }
 
     #[test]
