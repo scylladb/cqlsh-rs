@@ -30,25 +30,25 @@ class CqlshRs < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/scylladb/cqlsh-rs/releases/download/v0.5.18/cqlsh-rs-0.5.18-aarch64-apple-darwin.tar.gz"
-      sha256 "01d91bff522b1ed7af4681a85cbdfebfdbd4ff1443baef1c3ae889e9496d8045"
+      url "https://github.com/scylladb/cqlsh-rs/releases/download/v0.5.20/cqlsh-rs-0.5.20-aarch64-apple-darwin.tar.gz"
+      sha256 "a6f8a484d49ca0651f41376d1c5a8ef1b76473c58b0d4ead1c090ca490d69947"
     end
 
     on_intel do
-      url "https://github.com/scylladb/cqlsh-rs/releases/download/v0.5.18/cqlsh-rs-0.5.18-x86_64-apple-darwin.tar.gz"
-      sha256 "707b080d24ea5d094395179e5abe809fd982bd6b17a02e3f25f9f442d2c7e367"
+      url "https://github.com/scylladb/cqlsh-rs/releases/download/v0.5.20/cqlsh-rs-0.5.20-x86_64-apple-darwin.tar.gz"
+      sha256 "50612bfb6b2578170ae8641d9570a62cf8da6796ae623b0f0ff98cd35b01eb5f"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/scylladb/cqlsh-rs/releases/download/v0.5.18/cqlsh-rs-0.5.18-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "7bab27633bd40a7f0a6789f6e1d6a801cce57ce60c98d641b08f36a5fd71e9d7"
+      url "https://github.com/scylladb/cqlsh-rs/releases/download/v0.5.20/cqlsh-rs-0.5.20-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "446903583e72f70d9d93bc11c4a0d793d5cdeb5bd4c72db81dbfabc486d74382"
     end
 
     on_intel do
-      url "https://github.com/scylladb/cqlsh-rs/releases/download/v0.5.18/cqlsh-rs-0.5.18-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "11d5b50f4681ec70ee838bb5ca8117fa137686e559c55b983c263eaa31f765bf"
+      url "https://github.com/scylladb/cqlsh-rs/releases/download/v0.5.20/cqlsh-rs-0.5.20-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "d13a21d9bd4fd2ba9180646656f2c7ebd3596b4590c885332c902df1e94d1966"
     end
   end
 
