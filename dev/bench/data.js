@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795464845880,
+  "lastUpdate": 1797436147159,
   "repoUrl": "https://github.com/scylladb/cqlsh-rs",
   "entries": {
     "Benchmark": [
@@ -14755,6 +14755,105 @@ window.BENCHMARK_DATA = {
           {
             "name": "format_csv_100",
             "value": 38305,
+            "unit": "ns"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "peta.munnings@icloud.com",
+            "name": "Peta Munnings",
+            "username": "ozpkm"
+          },
+          "committer": {
+            "email": "israel.fruchter@gmail.com",
+            "name": "Israel Fruchter",
+            "username": "fruch"
+          },
+          "distinct": true,
+          "id": "af8be02130bea7d091630c519eecd3c30b219002",
+          "message": "fix(copy): resolve mixed-case and quoted identifiers at parse time\n\nLike Python cqlsh's do_copy, parse_table_spec now resolves keyspace,\ntable and column names to their stored form (\"Foo\" -> Foo, Foo -> foo)\nand the generated SELECT/INSERT always quotes them. The splitting on\n'(', ',' and '.' ignores punctuation inside quoted identifiers, and\nempty names or unterminated quotes are a parse error instead of a panic.\n\nThe schema lookups and the explicit COPY FROM column list use the\nresolved names directly instead of dequoting them a second time.\n\nA CSV header name (HEADER=true) is matched against the stored names\nbefore trimming, so a column named \" v \" is not mistaken for v.\n\nThe USE and -k keyspace case handling originally in this PR landed on\nmain via #216.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T17:40:25+02:00",
+          "tree_id": "6a33e48278d2dc559969149c795b9c614ed60894",
+          "url": "https://github.com/scylladb/cqlsh-rs/commit/af8be02130bea7d091630c519eecd3c30b219002"
+        },
+        "date": 1797436146371,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cli_parse_args/no_args",
+            "value": 17575,
+            "unit": "ns"
+          },
+          {
+            "name": "cli_validate/valid_full",
+            "value": 1,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/empty",
+            "value": 2165,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/minimal",
+            "value": 5292,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/full",
+            "value": 40490,
+            "unit": "ns"
+          },
+          {
+            "name": "config_merge/full_merge",
+            "value": 561,
+            "unit": "ns"
+          },
+          {
+            "name": "end_to_end_startup/full",
+            "value": 87855,
+            "unit": "ns"
+          },
+          {
+            "name": "parse_multiline/6_lines",
+            "value": 4159,
+            "unit": "ns"
+          },
+          {
+            "name": "classify_input/empty",
+            "value": 5,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/10",
+            "value": 50167,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/100",
+            "value": 442030,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/1000",
+            "value": 4313500,
+            "unit": "ns"
+          },
+          {
+            "name": "format_expanded/rows/10",
+            "value": 5420,
+            "unit": "ns"
+          },
+          {
+            "name": "format_json_100",
+            "value": 26036,
+            "unit": "ns"
+          },
+          {
+            "name": "format_csv_100",
+            "value": 21710,
             "unit": "ns"
           }
         ]
