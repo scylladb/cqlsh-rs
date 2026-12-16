@@ -738,3 +738,78 @@ fn test_describe_schema() {
 
     drop_test_keyspace(scylla, &ks);
 }
+
+// ---------------------------------------------------------------------------
+// #224 — each object printed once; ScyllaDB index-backing views are not
+// printed as materialized views (server-side DESCRIBE SCHEMA and the
+// client-side DESCRIBE KEYSPACE path).
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "requires Docker"]
+fn test_describe_schema_objects_once_and_index_not_view() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "desc_224");
+
+    for cql in [
+        format!("CREATE TABLE {ks}.t1 (id int, ck int, v text, w int, PRIMARY KEY (id, ck))"),
+        format!("CREATE TABLE {ks}.t2 (id int PRIMARY KEY, x text)"),
+        format!("CREATE INDEX t1_v_idx ON {ks}.t1 (v)"),
+    ] {
+        execute_cql(scylla, &cql).success();
+    }
+
+    // Cassandra 4.1+ ships with materialized views disabled: check the
+    // tables and the index there, and the view too where MVs work.
+    let mv_output = cqlsh_cmd(scylla)
+        .args([
+            "-e",
+            &format!(
+                "CREATE MATERIALIZED VIEW {ks}.mv1 AS SELECT * FROM {ks}.t1 \
+                 WHERE w IS NOT NULL AND id IS NOT NULL AND ck IS NOT NULL \
+                 PRIMARY KEY (w, id, ck);"
+            ),
+        ])
+        .output()
+        .expect("failed to run cqlsh-rs");
+    let has_mv = mv_output.status.success();
+    if !has_mv {
+        let stderr = String::from_utf8_lossy(&mv_output.stderr);
+        assert!(
+            stderr.contains("Materialized views are disabled")
+                || stderr.contains("Materialized views are not enabled")
+                || stderr.contains("materialized_views_enabled"),
+            "MV creation failed unexpectedly: {stderr}"
+        );
+    }
+
+    for describe in ["DESCRIBE SCHEMA", &format!("DESCRIBE KEYSPACE {ks}")] {
+        let output = cqlsh_cmd(scylla)
+            .args(["-e", describe])
+            .output()
+            .expect("failed to run cqlsh-rs");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        let mut needles = vec![
+            format!("CREATE TABLE {ks}.t1 "),
+            format!("CREATE TABLE {ks}.t2 "),
+            format!("CREATE INDEX t1_v_idx ON {ks}.t1"),
+        ];
+        if has_mv {
+            needles.push(format!("CREATE MATERIALIZED VIEW {ks}.mv1 "));
+        }
+        for needle in needles {
+            assert_eq!(
+                stdout.matches(&needle).count(),
+                1,
+                "{describe}: expected `{needle}` exactly once:\n{stdout}"
+            );
+        }
+        assert!(
+            !stdout.contains("t1_v_idx_index"),
+            "{describe}: index-backing view printed as a view:\n{stdout}"
+        );
+    }
+
+    drop_test_keyspace(scylla, &ks);
+}

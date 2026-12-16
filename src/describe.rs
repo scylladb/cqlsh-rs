@@ -405,11 +405,42 @@ async fn describe_full_schema(session: &CqlSession, writer: &mut dyn Write) -> R
 }
 
 /// Shared implementation for DESCRIBE SCHEMA and DESCRIBE FULL SCHEMA.
+///
+/// Prefers the server-side `DESCRIBE [FULL] SCHEMA` (ScyllaDB, Cassandra 4.0+):
+/// one round trip, and it renders indexes, views and custom indexes correctly.
+/// Falls back to rebuilding the schema client-side on servers without it.
 async fn describe_schema_inner(
     session: &CqlSession,
     writer: &mut dyn Write,
     include_system: bool,
 ) -> Result<()> {
+    let query = if include_system {
+        "DESCRIBE FULL SCHEMA"
+    } else {
+        "DESCRIBE SCHEMA"
+    };
+    match session.execute_query(query).await {
+        Ok(result) if !result.rows.is_empty() => {
+            let statements: Option<Vec<String>> = result
+                .rows
+                .iter()
+                .map(|r| {
+                    r.get_by_name("create_statement", &result.columns)
+                        .map(|v| terminate_statement(&v.to_string()))
+                })
+                .collect();
+            if let Some(statements) = statements {
+                // Same layout as Python cqlsh's describe_element().
+                for stmt in statements {
+                    write!(writer, "\n{stmt}\n")?;
+                }
+                return Ok(());
+            }
+        }
+        Ok(_) => {}
+        Err(e) => tracing::debug!("server-side {query} failed, rebuilding client-side: {e}"),
+    }
+
     let keyspaces = session.get_keyspaces().await?;
 
     let filtered_keyspaces: Vec<_> = if include_system {
@@ -428,17 +459,9 @@ async fn describe_schema_inner(
         return Ok(());
     }
 
+    // describe_keyspace already prints the keyspace's tables, indexes and views.
     for ks in filtered_keyspaces {
-        // Print DESCRIBE KEYSPACE
         describe_keyspace(session, Some(&ks.name), writer).await?;
-
-        // Print all tables in this keyspace
-        let tables = session.get_tables(&ks.name).await?;
-        for table in &tables {
-            writeln!(writer)?;
-            write_create_table(writer, table)?;
-            write_table_indexes(session, &ks.name, &table.name, writer).await?;
-        }
     }
 
     writeln!(writer)?;
@@ -499,6 +522,19 @@ async fn describe_index(
     Ok(())
 }
 
+/// Normalize a server-side `create_statement` to end with exactly one `;`.
+///
+/// ScyllaDB omits the `;` for custom indexes (vector, full-text, ...),
+/// SCYLLADB-5905. Statements that end in a comment (ScyllaDB's
+/// "Do NOT execute this statement!" blocks) are left as they are.
+fn terminate_statement(stmt: &str) -> String {
+    let stmt = stmt.trim_end();
+    if stmt.ends_with("*/") {
+        return stmt.to_string();
+    }
+    format!("{};", stmt.trim_end_matches(';'))
+}
+
 /// CREATE INDEX statement for an index.
 ///
 /// Prefers the server-side `DESCRIBE INDEX` (ScyllaDB, Cassandra 4.0+), which is
@@ -524,10 +560,7 @@ async fn index_ddl(
                 .first()
                 .and_then(|r| r.get_by_name("create_statement", &result.columns))
             {
-                // ScyllaDB omits the `;` for custom indexes (vector, full-text, ...), SCYLLADB-5905.
-                let stmt = stmt.to_string();
-                let stmt = stmt.trim_end().trim_end_matches(';');
-                return format!("{stmt};");
+                return terminate_statement(&stmt.to_string());
             }
         }
         Err(e) => tracing::debug!("server-side {query} failed, rebuilding client-side: {e}"),
@@ -1124,9 +1157,26 @@ async fn write_keyspace_materialized_views(
     );
     let result = session.execute_query(&query).await?;
 
+    // ScyllaDB backs each secondary index with a view named `<index>_index`;
+    // those are printed as CREATE INDEX with their table, not as views.
+    let idx_query = format!(
+        "SELECT index_name FROM system_schema.indexes WHERE keyspace_name = '{}'",
+        keyspace.replace('\'', "''")
+    );
+    let index_views: std::collections::HashSet<String> = session
+        .execute_query(&idx_query)
+        .await?
+        .rows
+        .iter()
+        .filter_map(|r| r.get(0).map(|v| format!("{v}_index")))
+        .collect();
+
     for row in &result.rows {
         if let Some(view_name) = row.get(0) {
             let view_name = view_name.to_string();
+            if index_views.contains(&view_name) {
+                continue;
+            }
             writeln!(writer)?;
             describe_materialized_view(session, &format!("{keyspace}.{view_name}"), writer).await?;
         }
@@ -1468,6 +1518,24 @@ fn format_create_mv_ddl(parts: &MvDdlParts<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminate_statement_normalizes_semicolon() {
+        assert_eq!(
+            terminate_statement("CREATE TABLE t (a int);"),
+            "CREATE TABLE t (a int);"
+        );
+        assert_eq!(
+            terminate_statement("CREATE CUSTOM INDEX i ON t(v) USING 'vector_index'\n"),
+            "CREATE CUSTOM INDEX i ON t(v) USING 'vector_index';"
+        );
+        assert_eq!(
+            terminate_statement("CREATE TABLE t (a int);;  "),
+            "CREATE TABLE t (a int);"
+        );
+        let comment = "/* Do NOT execute this statement!\nCREATE TABLE x (a int);\n*/";
+        assert_eq!(terminate_statement(comment), comment);
+    }
 
     #[test]
     fn system_keyspace_detection() {

@@ -76,8 +76,8 @@ impl SchemaCache {
     /// Refresh the cache by fetching all schema metadata from the cluster.
     ///
     /// Fetches all keyspaces first, then tables, UDTs, functions, and
-    /// aggregates for each keyspace in parallel (sequentially per keyspace for
-    /// simplicity — a future optimisation could use `join_all`).
+    /// aggregates for all keyspaces concurrently, so startup costs a couple of
+    /// round trips instead of one per keyspace and object kind (#224).
     pub async fn refresh(&mut self, session: &CqlSession) -> Result<()> {
         let keyspaces = session.get_keyspaces().await?;
 
@@ -86,20 +86,30 @@ impl SchemaCache {
         let mut functions: HashMap<String, Vec<FunctionMetadata>> = HashMap::new();
         let mut aggregates: HashMap<String, Vec<AggregateMetadata>> = HashMap::new();
 
-        for ks in &keyspaces {
+        let results = futures::future::join_all(keyspaces.iter().map(|ks| async move {
             let ks_name = ks.name.as_str();
+            let (t, u, f, a) = tokio::join!(
+                session.get_tables(ks_name),
+                session.get_udts(ks_name),
+                session.get_functions(ks_name),
+                session.get_aggregates(ks_name),
+            );
+            (ks_name, t, u, f, a)
+        }))
+        .await;
 
-            // Ignore errors for individual keyspaces — best-effort population.
-            if let Ok(t) = session.get_tables(ks_name).await {
+        // Ignore errors for individual keyspaces — best-effort population.
+        for (ks_name, t, u, f, a) in results {
+            if let Ok(t) = t {
                 tables.insert(ks_name.to_string(), t);
             }
-            if let Ok(u) = session.get_udts(ks_name).await {
+            if let Ok(u) = u {
                 udts.insert(ks_name.to_string(), u);
             }
-            if let Ok(f) = session.get_functions(ks_name).await {
+            if let Ok(f) = f {
                 functions.insert(ks_name.to_string(), f);
             }
-            if let Ok(a) = session.get_aggregates(ks_name).await {
+            if let Ok(a) = a {
                 aggregates.insert(ks_name.to_string(), a);
             }
         }
