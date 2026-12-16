@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797445438751,
+  "lastUpdate": 1797454963345,
   "repoUrl": "https://github.com/scylladb/cqlsh-rs",
   "entries": {
     "Benchmark": [
@@ -15052,6 +15052,105 @@ window.BENCHMARK_DATA = {
           {
             "name": "format_csv_100",
             "value": 29045,
+            "unit": "ns"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "fruch@scylladb.com",
+            "name": "Israel Fruchter",
+            "username": "fruch"
+          },
+          "committer": {
+            "email": "israel.fruchter@gmail.com",
+            "name": "Israel Fruchter",
+            "username": "fruch"
+          },
+          "distinct": true,
+          "id": "e6c7a6eadfba5c39068bedc3a0943dfd4be3b75b",
+          "message": "ci(release): run release-plz release before release-pr\n\nOn the push that merges a release PR, release-pr ran first, before\nrelease had tagged the version and published it to crates.io. It then\ntreated the just-merged version as unreleased and opened a second\nrelease PR for it: #205 released v0.5.19 and #225 appeared six minutes\nlater with the same bump, conflicting with main.\n\nRunning release first means release-pr sees the new tag and only opens\na PR when there are new changes.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T22:54:31+02:00",
+          "tree_id": "fcc9fba1a59f0324a7c885355472f2845b5f0ef3",
+          "url": "https://github.com/scylladb/cqlsh-rs/commit/e6c7a6eadfba5c39068bedc3a0943dfd4be3b75b"
+        },
+        "date": 1797454962861,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cli_parse_args/no_args",
+            "value": 26453,
+            "unit": "ns"
+          },
+          {
+            "name": "cli_validate/valid_full",
+            "value": 2,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/empty",
+            "value": 3132,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/minimal",
+            "value": 8383,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/full",
+            "value": 58983,
+            "unit": "ns"
+          },
+          {
+            "name": "config_merge/full_merge",
+            "value": 772,
+            "unit": "ns"
+          },
+          {
+            "name": "end_to_end_startup/full",
+            "value": 135120,
+            "unit": "ns"
+          },
+          {
+            "name": "parse_multiline/6_lines",
+            "value": 6339,
+            "unit": "ns"
+          },
+          {
+            "name": "classify_input/empty",
+            "value": 12,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/10",
+            "value": 77113,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/100",
+            "value": 662390,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/1000",
+            "value": 6509800,
+            "unit": "ns"
+          },
+          {
+            "name": "format_expanded/rows/10",
+            "value": 9783,
+            "unit": "ns"
+          },
+          {
+            "name": "format_json_100",
+            "value": 46876,
+            "unit": "ns"
+          },
+          {
+            "name": "format_csv_100",
+            "value": 33732,
             "unit": "ns"
           }
         ]
