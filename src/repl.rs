@@ -552,7 +552,7 @@ fn dispatch_input<'a>(
             if config.no_file_io {
                 eprintln!("File I/O is disabled (--no-file-io).");
             } else {
-                match crate::copy::parse_copy_to(trimmed) {
+                match crate::copy::parse_copy_to_in(trimmed, session.current_keyspace()) {
                     Ok(cmd) => {
                         let ks = session.current_keyspace();
                         match crate::copy::execute_copy_to(session, &cmd, ks).await {
@@ -571,7 +571,7 @@ fn dispatch_input<'a>(
             if config.no_file_io {
                 eprintln!("File I/O is disabled (--no-file-io).");
             } else {
-                match crate::copy::parse_copy_from(trimmed) {
+                match crate::copy::parse_copy_from_in(trimmed, session.current_keyspace()) {
                     Ok(cmd) => {
                         let ks = session.current_keyspace();
                         match crate::copy::execute_copy_from(session, &cmd, ks).await {

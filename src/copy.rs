@@ -4,6 +4,7 @@
 //!   `COPY [ks.]table [(col1, col2, ...)] TO 'filename'|STDOUT [WITH options...]`
 //!   `COPY [ks.]table [(col1, col2, ...)] FROM 'filename'|STDIN [WITH options...]`
 
+use std::borrow::Cow;
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -88,6 +89,12 @@ pub struct CopyToCommand {
 ///
 /// Format: `COPY [ks.]table [(col1, col2)] TO 'filename'|STDOUT [WITH opt=val AND ...]`
 pub fn parse_copy_to(input: &str) -> Result<CopyToCommand> {
+    parse_copy_to_in(input, None)
+}
+
+/// [`parse_copy_to`], with the session keyspace that picks the
+/// `[copy:ks.table]` sections of a `CONFIGFILE` when the statement names none.
+pub fn parse_copy_to_in(input: &str, current_keyspace: Option<&str>) -> Result<CopyToCommand> {
     let trimmed = input.trim().trim_end_matches(';').trim();
 
     // Must start with COPY (case-insensitive)
@@ -109,11 +116,11 @@ pub fn parse_copy_to(input: &str) -> Result<CopyToCommand> {
     // Parse target and options (after TO): 'filename'|STDOUT [WITH ...]
     let (filename, options_str) = parse_target_and_options(after_to)?;
 
-    let options = if let Some(opts) = options_str {
-        parse_options(&opts)?
-    } else {
-        CopyOptions::default()
-    };
+    let options = parse_options(
+        options_str.as_deref().unwrap_or(""),
+        keyspace.as_deref().or(current_keyspace),
+        &table,
+    )?;
     // The csv crate writer works on bytes; Python allows any 1-char string.
     if ![options.delimiter, options.quote, options.escape]
         .iter()
@@ -656,24 +663,10 @@ fn parse_target_and_options(after_to: &str) -> Result<(CopyTarget, Option<String
 }
 
 /// Parse `opt1=val1 AND opt2=val2 ...` pairs into `CopyOptions`.
-fn parse_options(options_str: &str) -> Result<CopyOptions> {
+fn parse_options(options_str: &str, keyspace: Option<&str>, table: &str) -> Result<CopyOptions> {
     let mut opts = CopyOptions::default();
 
-    // Split on AND (case-insensitive)
-    let parts = split_on_and(options_str);
-
-    for part in parts {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-
-        let eq_pos = part
-            .find('=')
-            .with_context(|| format!("invalid option (missing '='): {part}"))?;
-        let key = part[..eq_pos].trim().to_uppercase();
-        let val = unquote(part[eq_pos + 1..].trim());
-
+    for (key, val, from_config) in copy_option_pairs(options_str, "to", keyspace, table)? {
         match key.as_str() {
             "DELIMITER" => {
                 opts.delimiter = val
@@ -722,13 +715,7 @@ fn parse_options(options_str: &str) -> Result<CopyOptions> {
                 opts.thousands_sep = val.chars().next();
             }
             "BOOLSTYLE" => {
-                // Format: "True:False"
-                let parts: Vec<&str> = val.splitn(2, ':').collect();
-                if parts.len() == 2 {
-                    opts.bool_style = (parts[0].to_string(), parts[1].to_string());
-                } else {
-                    bail!("BOOLSTYLE must be in format 'TrueVal:FalseVal'");
-                }
+                opts.bool_style = parse_bool_style(&val)?;
             }
             "PAGESIZE" => {
                 opts.page_size = val.parse().context("PAGESIZE must be an integer")?;
@@ -760,6 +747,8 @@ fn parse_options(options_str: &str) -> Result<CopyOptions> {
             // multi-process exporter and write its rate statistics file. A
             // single export query has nothing for them to change.
             "MAXATTEMPTS" | "NUMPROCESSES" | "MAXREQUESTS" | "PAGETIMEOUT" | "RATEFILE" => {}
+            // A config file section like [copy] also holds COPY FROM options.
+            _ if from_config => {}
             other => {
                 bail!("unknown COPY option: {other}");
             }
@@ -831,6 +820,81 @@ fn split_on_and(s: &str) -> Vec<String> {
     parts
 }
 
+/// The `WITH` options of a COPY statement as `(KEY, value, from_config)`, in
+/// the order to apply them. As in Python cqlsh, a `CONFIGFILE` contributes its
+/// `[copy]`, `[copy-<direction>]`, `[copy:ks.table]` and
+/// `[copy-<direction>:ks.table]` sections first, each overriding the one
+/// before, and the statement's own options come last so they win. A missing
+/// config file is ignored, as in Python cqlsh.
+fn copy_option_pairs(
+    options_str: &str,
+    direction: &str,
+    keyspace: Option<&str>,
+    table: &str,
+) -> Result<Vec<(String, String, bool)>> {
+    let mut cmdline = Vec::new();
+    let mut config_file = None;
+    for part in split_on_and(options_str) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let eq_pos = part
+            .find('=')
+            .with_context(|| format!("invalid option (missing '='): {part}"))?;
+        let key = part[..eq_pos].trim().to_uppercase();
+        let val = unquote(part[eq_pos + 1..].trim());
+        if key == "CONFIGFILE" {
+            config_file = Some(val);
+        } else {
+            cmdline.push((key, val, false));
+        }
+    }
+
+    let mut pairs = Vec::new();
+    if let Some(path) = config_file.filter(|p| std::path::Path::new(p).is_file()) {
+        let mut ini = configparser::ini::Ini::new_cs();
+        ini.load(&path)
+            .map_err(|e| anyhow::anyhow!("failed to read CONFIGFILE {path}: {e}"))?;
+        let map = ini.get_map_ref();
+        let mut sections = vec!["copy".to_string(), format!("copy-{direction}")];
+        if let Some(ks) = keyspace {
+            sections.push(format!("copy:{ks}.{table}"));
+            sections.push(format!("copy-{direction}:{ks}.{table}"));
+        }
+        for section in sections {
+            let Some(entries) = map.get(&section) else {
+                continue;
+            };
+            let mut entries: Vec<(String, String)> = entries
+                .iter()
+                .filter_map(|(k, v)| Some((k.to_lowercase(), v.clone()?)))
+                .collect();
+            entries.sort();
+            println!("Reading options from {path}:[{section}]: {entries:?}");
+            pairs.extend(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k.to_uppercase(), v, true)),
+            );
+        }
+    }
+    pairs.extend(cmdline);
+    Ok(pairs)
+}
+
+/// Parse a `BOOLSTYLE` value: Python cqlsh's `'True, False'`. The
+/// `'True:False'` form cqlsh-rs accepted before is still read.
+fn parse_bool_style(val: &str) -> Result<(String, String)> {
+    let sep = if val.contains(',') { ',' } else { ':' };
+    match val.split(sep).map(str::trim).collect::<Vec<_>>()[..] {
+        [t, f] if !t.is_empty() && !f.is_empty() && t != f => Ok((t.to_string(), f.to_string())),
+        _ => {
+            bail!("Invalid boolean styles {val:?}: expected two different values, as 'True, False'")
+        }
+    }
+}
+
 /// Remove surrounding single or double quotes from a value.
 fn unquote(s: &str) -> String {
     let s = s.trim();
@@ -881,6 +945,13 @@ pub struct CopyFromOptions {
     pub num_processes: usize,
     /// Columns present in the CSV but not imported (`SKIPCOLS`).
     pub skip_cols: Vec<String>,
+    pub decimal_sep: char,
+    pub thousands_sep: Option<char>,
+    pub bool_style: (String, String),
+    /// Stop after reading this many data rows, skipped ones included (`MAXROWS`).
+    pub max_rows: Option<usize>,
+    /// Data rows to skip at the start of the input (`SKIPROWS`).
+    pub skip_rows: usize,
 }
 
 impl Default for CopyFromOptions {
@@ -906,6 +977,11 @@ impl Default for CopyFromOptions {
             ingest_rate: None,
             num_processes: 1,
             skip_cols: Vec::new(),
+            decimal_sep: '.',
+            thousands_sep: None,
+            bool_style: ("True".to_string(), "False".to_string()),
+            max_rows: None,
+            skip_rows: 0,
         }
     }
 }
@@ -924,6 +1000,12 @@ pub struct CopyFromCommand {
 ///
 /// Format: `COPY [ks.]table [(col1, col2)] FROM 'filename'|STDIN [WITH opt=val AND ...]`
 pub fn parse_copy_from(input: &str) -> Result<CopyFromCommand> {
+    parse_copy_from_in(input, None)
+}
+
+/// [`parse_copy_from`], with the session keyspace that picks the
+/// `[copy:ks.table]` sections of a `CONFIGFILE` when the statement names none.
+pub fn parse_copy_from_in(input: &str, current_keyspace: Option<&str>) -> Result<CopyFromCommand> {
     let trimmed = input.trim().trim_end_matches(';').trim();
 
     let upper = trimmed.to_uppercase();
@@ -944,11 +1026,11 @@ pub fn parse_copy_from(input: &str) -> Result<CopyFromCommand> {
     // Parse source and options (after FROM): 'filename'|STDIN [WITH ...]
     let (source, options_str) = parse_source_and_options(after_from)?;
 
-    let options = if let Some(opts) = options_str {
-        parse_copy_from_options(&opts)?
-    } else {
-        CopyFromOptions::default()
-    };
+    let options = parse_copy_from_options(
+        options_str.as_deref().unwrap_or(""),
+        keyspace.as_deref().or(current_keyspace),
+        &table,
+    )?;
 
     Ok(CopyFromCommand {
         keyspace,
@@ -994,23 +1076,14 @@ fn parse_source_and_options(after_from: &str) -> Result<(CopyTarget, Option<Stri
 }
 
 /// Parse `opt1=val1 AND opt2=val2 ...` pairs into `CopyFromOptions`.
-fn parse_copy_from_options(options_str: &str) -> Result<CopyFromOptions> {
+fn parse_copy_from_options(
+    options_str: &str,
+    keyspace: Option<&str>,
+    table: &str,
+) -> Result<CopyFromOptions> {
     let mut opts = CopyFromOptions::default();
 
-    let parts = split_on_and(options_str);
-
-    for part in parts {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-
-        let eq_pos = part
-            .find('=')
-            .with_context(|| format!("invalid option (missing '='): {part}"))?;
-        let key = part[..eq_pos].trim().to_uppercase();
-        let val = unquote(part[eq_pos + 1..].trim());
-
+    for (key, val, from_config) in copy_option_pairs(options_str, "from", keyspace, table)? {
         match key.as_str() {
             "DELIMITER" => {
                 opts.delimiter = val
@@ -1109,6 +1182,30 @@ fn parse_copy_from_options(options_str: &str) -> Result<CopyFromOptions> {
                     .filter(|c| !c.is_empty())
                     .collect();
             }
+            "DECIMALSEP" => {
+                opts.decimal_sep = val
+                    .chars()
+                    .next()
+                    .context("DECIMALSEP must be a single character")?;
+            }
+            "THOUSANDSSEP" => {
+                opts.thousands_sep = val.chars().next();
+            }
+            "BOOLSTYLE" => {
+                opts.bool_style = parse_bool_style(&val)?;
+            }
+            // Python cqlsh: any negative MAXROWS means all rows, a negative
+            // SKIPROWS skips none.
+            "MAXROWS" => {
+                let n: i64 = val.parse().context("MAXROWS must be an integer")?;
+                opts.max_rows = usize::try_from(n).ok();
+            }
+            "SKIPROWS" => {
+                let n: i64 = val.parse().context("SKIPROWS must be an integer")?;
+                opts.skip_rows = usize::try_from(n).unwrap_or(0);
+            }
+            // A config file section like [copy] also holds COPY TO options.
+            _ if from_config => {}
             other => {
                 bail!("unknown COPY FROM option: {other}");
             }
@@ -1274,6 +1371,41 @@ pub fn csv_str_to_cql_value(field: &str, type_name: &str, null_val: &str) -> Res
         // pass through as Text; the database parses the CQL literal.
         _ => Ok(CqlValue::Text(field.to_string())),
     }
+}
+
+/// Rewrite a CSV field written with `DECIMALSEP`, `THOUSANDSSEP` or
+/// `BOOLSTYLE` into the form [`csv_str_to_cql_value`] parses, as Python
+/// cqlsh's `ImportConversion` does before converting.
+fn delocalize_field<'a>(field: &'a str, type_name: &str, o: &CopyFromOptions) -> Cow<'a, str> {
+    if field == o.null_val {
+        return Cow::Borrowed(field);
+    }
+    let mut s = Cow::Borrowed(field);
+    match strip_frozen(type_name).to_lowercase().as_str() {
+        "int" | "bigint" | "smallint" | "tinyint" | "varint" | "counter" => {
+            if let Some(t) = o.thousands_sep {
+                s = Cow::Owned(s.replace(t, ""));
+            }
+        }
+        "float" | "double" | "decimal" => {
+            if let Some(t) = o.thousands_sep {
+                s = Cow::Owned(s.replace(t, ""));
+            }
+            if o.decimal_sep != '.' {
+                s = Cow::Owned(s.replace(o.decimal_sep, "."));
+            }
+        }
+        "boolean" => {
+            let lower = field.to_lowercase();
+            if lower == o.bool_style.0.to_lowercase() {
+                s = Cow::Borrowed("true");
+            } else if lower == o.bool_style.1.to_lowercase() {
+                s = Cow::Borrowed("false");
+            }
+        }
+        _ => {}
+    }
+    s
 }
 
 /// Strip the `frozen<...>` wrapper from a CQL type name, if present.
@@ -1644,13 +1776,15 @@ pub async fn execute_copy_from(
     let max_insert_errors = cmd.options.max_insert_errors;
     let report_frequency = cmd.options.report_frequency;
     let null_val = &cmd.options.null_val;
+    // Data rows read so far, skipped ones included, for SKIPROWS and MAXROWS.
+    let mut num_read: usize = 0;
 
     'outer: loop {
         // --- Parse phase: fill a chunk of CHUNKSIZE typed rows ---
         let mut chunk: Vec<Vec<CqlValue>> = Vec::with_capacity(chunk_size);
 
         'fill: loop {
-            if chunk.len() >= chunk_size {
+            if chunk.len() >= chunk_size || o.max_rows.is_some_and(|m| num_read >= m) {
                 break 'fill;
             }
             let record = match read_csv_record(&mut reader, o.delimiter, o.quote, o.escape) {
@@ -1674,6 +1808,10 @@ pub async fn execute_copy_from(
                 }
                 Ok(Some(r)) => r,
             };
+            num_read += 1;
+            if num_read <= o.skip_rows {
+                continue 'fill;
+            }
 
             if record.len() != col_type_names.len() {
                 parse_errors += 1;
@@ -1703,7 +1841,11 @@ pub async fn execute_copy_from(
                 .zip(&keep)
                 .filter(|(_, k)| **k)
             {
-                match csv_str_to_cql_value(field, type_name, null_val) {
+                match csv_str_to_cql_value(
+                    &delocalize_field(field, type_name, o),
+                    type_name,
+                    null_val,
+                ) {
                     // An empty counter field adds nothing, as in Python cqlsh.
                     Ok(CqlValue::Null) if type_name == "counter" => {
                         row_values.push(CqlValue::Counter(0));
@@ -2396,7 +2538,7 @@ mod tests {
             "DELIMITER" | "QUOTE" | "ESCAPE" | "DECIMALSEP" | "THOUSANDSSEP" => ",",
             "HEADER" | "PREPAREDSTATEMENTS" => "true",
             "NULL" | "DATETIMEFORMAT" | "ENCODING" | "SKIPCOLS" => "x",
-            "BOOLSTYLE" => "T:F",
+            "BOOLSTYLE" => "T, F",
             "CONFIGFILE" | "RATEFILE" | "ERRFILE" => "/tmp/copy-opt",
             _ => "3",
         }
@@ -2404,12 +2546,7 @@ mod tests {
 
     #[test]
     fn copy_to_accepts_every_python_cqlsh_option() {
-        // ponytail: CONFIGFILE (load options from a file) is not supported yet, see #214.
-        let unsupported = ["CONFIGFILE"];
         for opt in PY_COPY_COMMON_OPTIONS.iter().chain(PY_COPY_TO_OPTIONS) {
-            if unsupported.contains(opt) {
-                continue;
-            }
             let stmt = format!(
                 "COPY ks.t TO '/tmp/out.csv' WITH {opt} = '{}'",
                 sample_option_value(opt)
@@ -2422,20 +2559,7 @@ mod tests {
 
     #[test]
     fn copy_from_accepts_every_python_cqlsh_option() {
-        // ponytail: these change what is imported and still need implementing, see #214.
-        let unsupported = [
-            "CONFIGFILE",
-            "DECIMALSEP",
-            "THOUSANDSSEP",
-            "BOOLSTYLE",
-            "MAXROWS",
-            "SKIPROWS",
-            "SKIPCOLS",
-        ];
         for opt in PY_COPY_COMMON_OPTIONS.iter().chain(PY_COPY_FROM_OPTIONS) {
-            if unsupported.contains(opt) {
-                continue;
-            }
             let stmt = format!(
                 "COPY ks.t FROM '/tmp/in.csv' WITH {opt} = '{}'",
                 sample_option_value(opt)
@@ -2444,6 +2568,115 @@ mod tests {
                 panic!("COPY FROM rejected {opt}: {e:#}");
             }
         }
+    }
+
+    #[test]
+    fn parse_copy_from_maxrows_skiprows() {
+        let o = parse_copy_from("COPY ks.t FROM 'f' WITH MAXROWS = 5 AND SKIPROWS = 2")
+            .unwrap()
+            .options;
+        assert_eq!((o.max_rows, o.skip_rows), (Some(5), 2));
+        // Python cqlsh: a negative MAXROWS means all rows, negative SKIPROWS none.
+        let o = parse_copy_from("COPY ks.t FROM 'f' WITH MAXROWS = -1 AND SKIPROWS = -3")
+            .unwrap()
+            .options;
+        assert_eq!((o.max_rows, o.skip_rows), (None, 0));
+        assert!(parse_copy_from("COPY ks.t FROM 'f' WITH MAXROWS = x").is_err());
+    }
+
+    #[test]
+    fn parse_bool_style_forms() {
+        let ok = |v: &str| parse_bool_style(v).unwrap();
+        assert_eq!(ok("yes, no"), ("yes".to_string(), "no".to_string()));
+        assert_eq!(ok("T:F"), ("T".to_string(), "F".to_string()));
+        for bad in ["yes", "a,a", ",no", "a,b,c"] {
+            assert!(parse_bool_style(bad).is_err(), "{bad}");
+        }
+        let o = parse_copy_to("COPY ks.t TO 'f' WITH BOOLSTYLE = 'Y,N'")
+            .unwrap()
+            .options;
+        assert_eq!(o.bool_style, ("Y".to_string(), "N".to_string()));
+    }
+
+    #[test]
+    fn delocalize_field_applies_separators_and_boolstyle() {
+        let o = parse_copy_from(
+            "COPY ks.t FROM 'f' WITH DECIMALSEP = ',' AND THOUSANDSSEP = '.' AND BOOLSTYLE = 'ja, nein'",
+        )
+        .unwrap()
+        .options;
+        let conv = |f: &str, t: &str| {
+            csv_str_to_cql_value(&delocalize_field(f, t, &o), t, &o.null_val).unwrap()
+        };
+        assert_eq!(conv("1.234.567", "int"), CqlValue::Int(1_234_567));
+        assert_eq!(conv("1.234,5", "double"), CqlValue::Double(1234.5));
+        assert_eq!(conv("1.234,5", "frozen<float>"), CqlValue::Float(1234.5));
+        assert_eq!(
+            conv("-0,25", "decimal"),
+            CqlValue::Decimal("-0.25".parse().unwrap())
+        );
+        assert_eq!(conv("JA", "boolean"), CqlValue::Boolean(true));
+        assert_eq!(conv("nein", "boolean"), CqlValue::Boolean(false));
+        // Text is never rewritten, and the NULL value stays NULL.
+        assert_eq!(
+            conv("1.234,5", "text"),
+            CqlValue::Text("1.234,5".to_string())
+        );
+        assert_eq!(conv("", "int"), CqlValue::Null);
+        // Defaults change nothing.
+        let d = CopyFromOptions::default();
+        assert_eq!(delocalize_field("1,5", "double", &d), "1,5");
+    }
+
+    #[test]
+    fn configfile_sections_and_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.cfg");
+        std::fs::write(
+            &path,
+            "[copy]\nmaxattempts = 1\nchunksize = 7\nmaxrows = 1\nskiprows = 1\n\
+             [copy-from]\nmaxrows = 2\npagesize = 9\n\
+             [copy:ks.t]\nmaxrows = 3\nmaxbatchsize = 4\n\
+             [copy-from:ks.t]\nmaxrows = 4\n\
+             [copy:ks.other]\nmaxrows = 99\n",
+        )
+        .unwrap();
+        let p = path.display();
+        let o = parse_copy_from(&format!("COPY ks.t FROM 'f' WITH CONFIGFILE = '{p}'"))
+            .unwrap()
+            .options;
+        // Each later section overrides the earlier ones; COPY TO's PAGESIZE
+        // in a shared section is ignored.
+        assert_eq!(
+            (
+                o.max_attempts,
+                o.chunk_size,
+                o.max_rows,
+                o.max_batch_size,
+                o.skip_rows
+            ),
+            (1, 7, Some(4), 4, 1)
+        );
+        // The command line wins over the file, whatever its position.
+        let o = parse_copy_from(&format!(
+            "COPY ks.t FROM 'f' WITH MAXROWS = 10 AND CONFIGFILE = '{p}'"
+        ))
+        .unwrap()
+        .options;
+        assert_eq!(o.max_rows, Some(10));
+        // The session keyspace picks the [copy:ks.t] sections.
+        let stmt = format!("COPY t FROM 'f' WITH CONFIGFILE = '{p}'");
+        assert_eq!(parse_copy_from(&stmt).unwrap().options.max_rows, Some(2));
+        let o = parse_copy_from_in(&stmt, Some("ks")).unwrap().options;
+        assert_eq!(o.max_rows, Some(4));
+        // COPY TO reads [copy] and [copy-to], skipping COPY FROM options.
+        let o = parse_copy_to(&format!("COPY ks.t TO 'f' WITH CONFIGFILE = '{p}'"))
+            .unwrap()
+            .options;
+        assert_eq!(o.page_size, 1000);
+        // Bad values in the file are still errors.
+        std::fs::write(&path, "[copy]\nmaxrows = lots\n").unwrap();
+        assert!(parse_copy_from(&format!("COPY ks.t FROM 'f' WITH CONFIGFILE = '{p}'")).is_err());
     }
 
     #[test]

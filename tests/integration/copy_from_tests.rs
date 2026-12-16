@@ -562,3 +562,120 @@ fn copy_from_numprocesses_parallel() {
 
     drop_test_keyspace(scylla, &ks);
 }
+
+/// MAXROWS, SKIPROWS, DECIMALSEP, THOUSANDSSEP and BOOLSTYLE (#214).
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_rows_and_number_format_options() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_fmt_opts");
+
+    if !copy_dispatched(scylla, &ks) {
+        eprintln!("SKIP: COPY not dispatched in -e mode");
+        drop_test_keyspace(scylla, &ks);
+        return;
+    }
+
+    execute_cql(
+        scylla,
+        &format!("CREATE TABLE {ks}.fmt (id int PRIMARY KEY, n bigint, d double, ok boolean)"),
+    )
+    .success();
+
+    let mut tmp = tempfile::NamedTempFile::new().expect("failed to create temp file");
+    writeln!(tmp, "id;n;d;ok").unwrap();
+    for i in 1..=5 {
+        writeln!(
+            tmp,
+            "{i};1.234.56{i};3,5{i};{}",
+            if i % 2 == 0 { "ja" } else { "nein" }
+        )
+        .unwrap();
+    }
+    tmp.flush().unwrap();
+    let csv_path = tmp.path().to_str().unwrap().to_string();
+
+    // Rows 1 and 2 are skipped and row 5 is past MAXROWS = 4: rows 3 and 4 land.
+    cqlsh_cmd(scylla)
+        .args([
+            "-e",
+            &format!(
+                "COPY {ks}.fmt FROM '{csv_path}' WITH HEADER = true AND DELIMITER = ';' \
+                 AND SKIPROWS = 2 AND MAXROWS = 4 AND DECIMALSEP = ',' \
+                 AND THOUSANDSSEP = '.' AND BOOLSTYLE = 'ja, nein'"
+            ),
+        ])
+        .assert()
+        .success();
+
+    let output = execute_cql_output_direct(scylla, &format!("SELECT * FROM {ks}.fmt"));
+    assert!(output.contains("(2 rows)"), "expected 2 rows: {output}");
+    assert!(output.contains("1234563"), "row 3 bigint: {output}");
+    assert!(output.contains("3.54"), "row 4 double: {output}");
+    assert!(output.contains("True"), "row 4 boolean: {output}");
+    assert!(output.contains("False"), "row 3 boolean: {output}");
+    assert!(
+        !output.contains("1234561"),
+        "row 1 must be skipped: {output}"
+    );
+    assert!(
+        !output.contains("1234565"),
+        "row 5 is past MAXROWS: {output}"
+    );
+
+    drop_test_keyspace(scylla, &ks);
+}
+
+/// CONFIGFILE: [copy-from:ks.table] overrides [copy], the command line wins (#214).
+#[test]
+#[ignore = "requires ScyllaDB container"]
+fn copy_from_configfile() {
+    let scylla = get_scylla();
+    let ks = create_test_keyspace(scylla, "copy_cfgfile");
+
+    if !copy_dispatched(scylla, &ks) {
+        eprintln!("SKIP: COPY not dispatched in -e mode");
+        drop_test_keyspace(scylla, &ks);
+        return;
+    }
+
+    execute_cql(
+        scylla,
+        &format!("CREATE TABLE {ks}.cfg (id int PRIMARY KEY, name text)"),
+    )
+    .success();
+
+    let mut csv = tempfile::NamedTempFile::new().expect("failed to create temp file");
+    for (i, name) in ["a", "b", "c", "d"].iter().enumerate() {
+        writeln!(csv, "{}|{name}", i + 1).unwrap();
+    }
+    csv.flush().unwrap();
+    let csv_path = csv.path().to_str().unwrap().to_string();
+
+    let mut cfg = tempfile::NamedTempFile::new().expect("failed to create temp file");
+    write!(
+        cfg,
+        "[copy]\ndelimiter = ,\nmaxrows = 1\npagesize = 10\n\n\
+         [copy-from:{ks}.cfg]\ndelimiter = |\nmaxrows = 2\n"
+    )
+    .unwrap();
+    cfg.flush().unwrap();
+    let cfg_path = cfg.path().to_str().unwrap().to_string();
+
+    let out = cqlsh_cmd(scylla)
+        .args([
+            "-e",
+            &format!(
+                "COPY {ks}.cfg FROM '{csv_path}' WITH CONFIGFILE = '{cfg_path}' AND MAXROWS = 3"
+            ),
+        ])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    assert!(stdout.contains("Reading options from"), "{stdout}");
+
+    let output = execute_cql_output_direct(scylla, &format!("SELECT * FROM {ks}.cfg"));
+    assert!(output.contains("(3 rows)"), "expected 3 rows: {output}");
+
+    drop_test_keyspace(scylla, &ks);
+}

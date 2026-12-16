@@ -424,7 +424,7 @@ pub fn execute_single_statement<'a>(
                 eprintln!("File I/O is disabled (--no-file-io).");
                 return false;
             }
-            match crate::copy::parse_copy_to(trimmed) {
+            match crate::copy::parse_copy_to_in(trimmed, session.current_keyspace()) {
                 Ok(cmd) => {
                     let ks = session.current_keyspace();
                     match crate::copy::execute_copy_to(session, &cmd, ks).await {
@@ -448,7 +448,7 @@ pub fn execute_single_statement<'a>(
                 eprintln!("File I/O is disabled (--no-file-io).");
                 return false;
             }
-            match crate::copy::parse_copy_from(trimmed) {
+            match crate::copy::parse_copy_from_in(trimmed, session.current_keyspace()) {
                 Ok(cmd) => {
                     let ks = session.current_keyspace();
                     match crate::copy::execute_copy_from(session, &cmd, ks).await {
