@@ -43,7 +43,7 @@ env_vars = ["CQLSH_TEST_HOST", "CQLSH_TEST_PORT", "CQLSH_TEST_SSL_CA_PATH"]
 description = "authenticator: PasswordAuthenticator"
 scylla_config = "auth"
 cargo_feature = "test-auth"
-modules = []
+modules = ["auth_tests"]
 env_vars = ["CQLSH_TEST_HOST", "CQLSH_TEST_PORT", "CQLSH_TEST_USERNAME", "CQLSH_TEST_PASSWORD"]
 
 [maintenance]
