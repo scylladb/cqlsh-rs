@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797436362540,
+  "lastUpdate": 1797445438751,
   "repoUrl": "https://github.com/scylladb/cqlsh-rs",
   "entries": {
     "Benchmark": [
@@ -14953,6 +14953,105 @@ window.BENCHMARK_DATA = {
           {
             "name": "format_csv_100",
             "value": 36921,
+            "unit": "ns"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "fruch@scylladb.com",
+            "name": "Israel Fruchter",
+            "username": "fruch"
+          },
+          "committer": {
+            "email": "israel.fruchter@gmail.com",
+            "name": "Israel Fruchter",
+            "username": "fruch"
+          },
+          "distinct": true,
+          "id": "579e885981ed9050094f263033af0a8a63030cf2",
+          "message": "ci(release): build darwin targets on macos-latest instead of macos-14\n\nThe scylladb org rejects the macos-14 runner label (\"The configuration\n'macos-14-arm64-us-default' is not supported\"), so both *-apple-darwin\nrelease builds were cancelled instantly. Upload Release Artifacts and\nCreate GitHub Release need every build job, so v0.5.19 was published with\nno assets at all, in both the release-plz path (ci.yml) and the manual\nRelease workflow.\n\nmacos-latest is accepted: the Tests/Build (macos-latest) jobs of the same\nrun succeeded. It is Apple Silicon; x86_64-apple-darwin is cross-built\nthere by rustup's target, as before on macos-14.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-16T20:16:14+02:00",
+          "tree_id": "36f715f86dd124a76719d9c0bcd41f21738c517b",
+          "url": "https://github.com/scylladb/cqlsh-rs/commit/579e885981ed9050094f263033af0a8a63030cf2"
+        },
+        "date": 1797445437974,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cli_parse_args/no_args",
+            "value": 21930,
+            "unit": "ns"
+          },
+          {
+            "name": "cli_validate/valid_full",
+            "value": 2,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/empty",
+            "value": 2625,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/minimal",
+            "value": 7016,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/full",
+            "value": 48270,
+            "unit": "ns"
+          },
+          {
+            "name": "config_merge/full_merge",
+            "value": 624,
+            "unit": "ns"
+          },
+          {
+            "name": "end_to_end_startup/full",
+            "value": 110820,
+            "unit": "ns"
+          },
+          {
+            "name": "parse_multiline/6_lines",
+            "value": 5213,
+            "unit": "ns"
+          },
+          {
+            "name": "classify_input/empty",
+            "value": 10,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/10",
+            "value": 62488,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/100",
+            "value": 546230,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/1000",
+            "value": 5367900,
+            "unit": "ns"
+          },
+          {
+            "name": "format_expanded/rows/10",
+            "value": 8238,
+            "unit": "ns"
+          },
+          {
+            "name": "format_json_100",
+            "value": 38170,
+            "unit": "ns"
+          },
+          {
+            "name": "format_csv_100",
+            "value": 29045,
             "unit": "ns"
           }
         ]
