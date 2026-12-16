@@ -299,7 +299,8 @@ impl ScyllaDriver {
             ScyllaCqlValue::Text(s) => CqlValue::Text(s),
             ScyllaCqlValue::Timestamp(t) => CqlValue::Timestamp(t.0),
             ScyllaCqlValue::Inet(addr) => CqlValue::Inet(addr),
-            ScyllaCqlValue::List(items) => {
+            // Vectors print like lists (`[0.1, 0.2, 0.3]`), as in Python cqlsh.
+            ScyllaCqlValue::List(items) | ScyllaCqlValue::Vector(items) => {
                 CqlValue::List(items.into_iter().map(Self::convert_scylla_value).collect())
             }
             ScyllaCqlValue::Map(entries) => CqlValue::Map(
@@ -1217,6 +1218,32 @@ mod tests {
             ScyllaCqlValue::Int(2),
         ]));
         assert_eq!(v, CqlValue::List(vec![CqlValue::Int(1), CqlValue::Int(2)]));
+    }
+
+    #[test]
+    fn convert_scylla_value_vector_formats_as_list() {
+        let v = ScyllaDriver::convert_scylla_value(ScyllaCqlValue::Vector(vec![
+            ScyllaCqlValue::Float(0.1),
+            ScyllaCqlValue::Float(0.2),
+            ScyllaCqlValue::Float(1.234_567),
+        ]));
+        assert_eq!(v.to_string(), "[0.1, 0.2, 1.23457]");
+        assert_eq!(
+            crate::driver::types::format_nested(&v, 3, '.'),
+            "[0.1, 0.2, 1.235]"
+        );
+
+        // vector<list<int>, 2> and list<frozen<vector<int, 2>>>
+        let nested = ScyllaDriver::convert_scylla_value(ScyllaCqlValue::Vector(vec![
+            ScyllaCqlValue::List(vec![ScyllaCqlValue::Int(1)]),
+            ScyllaCqlValue::List(vec![ScyllaCqlValue::Int(2), ScyllaCqlValue::Int(3)]),
+        ]));
+        assert_eq!(nested.to_string(), "[[1], [2, 3]]");
+        let nested =
+            ScyllaDriver::convert_scylla_value(ScyllaCqlValue::List(vec![ScyllaCqlValue::Vector(
+                vec![ScyllaCqlValue::Int(1), ScyllaCqlValue::Int(2)],
+            )]));
+        assert_eq!(nested.to_string(), "[[1, 2]]");
     }
 
     #[test]

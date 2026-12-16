@@ -41,6 +41,8 @@ mod proxy_tests;
 mod schema_agreement_tests;
 #[cfg(feature = "test-plain")]
 mod unicode_tests;
+#[cfg(feature = "test-plain")]
+mod vector_tests;
 
 #[cfg(feature = "test-auth")]
 mod auth_tests;
