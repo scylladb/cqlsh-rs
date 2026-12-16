@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797436147159,
+  "lastUpdate": 1797436362540,
   "repoUrl": "https://github.com/scylladb/cqlsh-rs",
   "entries": {
     "Benchmark": [
@@ -14854,6 +14854,105 @@ window.BENCHMARK_DATA = {
           {
             "name": "format_csv_100",
             "value": 21710,
+            "unit": "ns"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "351425234+cqlsh-rs-releases[bot]@users.noreply.github.com",
+            "name": "cqlsh-rs-releases[bot]",
+            "username": "cqlsh-rs-releases[bot]"
+          },
+          "committer": {
+            "email": "israel.fruchter@gmail.com",
+            "name": "Israel Fruchter",
+            "username": "fruch"
+          },
+          "distinct": true,
+          "id": "eb5cfd5c81ab4af453f04b63cb08dac34b70ad21",
+          "message": "chore: release v0.5.19",
+          "timestamp": "2026-12-16T17:42:12+02:00",
+          "tree_id": "28f51ef4469fa6614a2954bfbc159f5ab98bb5a3",
+          "url": "https://github.com/scylladb/cqlsh-rs/commit/eb5cfd5c81ab4af453f04b63cb08dac34b70ad21"
+        },
+        "date": 1797436361827,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cli_parse_args/no_args",
+            "value": 28014,
+            "unit": "ns"
+          },
+          {
+            "name": "cli_validate/valid_full",
+            "value": 3,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/empty",
+            "value": 3413,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/minimal",
+            "value": 8906,
+            "unit": "ns"
+          },
+          {
+            "name": "cqlshrc_parse/full",
+            "value": 63351,
+            "unit": "ns"
+          },
+          {
+            "name": "config_merge/full_merge",
+            "value": 804,
+            "unit": "ns"
+          },
+          {
+            "name": "end_to_end_startup/full",
+            "value": 142020,
+            "unit": "ns"
+          },
+          {
+            "name": "parse_multiline/6_lines",
+            "value": 6911,
+            "unit": "ns"
+          },
+          {
+            "name": "classify_input/empty",
+            "value": 13,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/10",
+            "value": 81283,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/100",
+            "value": 691330,
+            "unit": "ns"
+          },
+          {
+            "name": "format_table/rows/1000",
+            "value": 6878600,
+            "unit": "ns"
+          },
+          {
+            "name": "format_expanded/rows/10",
+            "value": 9981,
+            "unit": "ns"
+          },
+          {
+            "name": "format_json_100",
+            "value": 50143,
+            "unit": "ns"
+          },
+          {
+            "name": "format_csv_100",
+            "value": 36921,
             "unit": "ns"
           }
         ]
