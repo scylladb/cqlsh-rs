@@ -13,6 +13,7 @@
 //! - DESCRIBE TYPE <name> / DESCRIBE TYPES
 //! - DESCRIBE FUNCTION <name> / DESCRIBE FUNCTIONS
 //! - DESCRIBE AGGREGATE <name> / DESCRIBE AGGREGATES
+//! - DESCRIBE COMMANDS (server-side only)
 
 use std::io::Write;
 
@@ -31,7 +32,7 @@ pub async fn execute(session: &CqlSession, args: &str, writer: &mut dyn Write) -
     if args.is_empty() {
         writeln!(
             writer,
-            "Usage: DESCRIBE [CLUSTER | KEYSPACES | KEYSPACE [name] | TABLES | TABLE <name> | SCHEMA | FULL SCHEMA | INDEX <name> | MATERIALIZED VIEW <name> | TYPES | TYPE <name> | FUNCTIONS | FUNCTION <name> | AGGREGATES | AGGREGATE <name>]"
+            "Usage: DESCRIBE [CLUSTER | KEYSPACES | KEYSPACE [name] | TABLES | TABLE <name> | SCHEMA | FULL SCHEMA | INDEX <name> | MATERIALIZED VIEW <name> | TYPES | TYPE <name> | FUNCTIONS | FUNCTION <name> | AGGREGATES | AGGREGATE <name> | COMMANDS]"
         )?;
         return Ok(());
     }
@@ -103,6 +104,8 @@ pub async fn execute(session: &CqlSession, args: &str, writer: &mut dyn Write) -
         let agg_spec = args["AGGREGATE ".len()..].trim();
         let agg_spec = strip_quotes(agg_spec);
         describe_aggregate(session, agg_spec, writer).await
+    } else if SERVER_SIDE_KINDS.contains(&upper.as_str()) {
+        describe_on_server(session, args, writer).await
     } else {
         // Generic DESCRIBE <name> — resolve across all object types.
         // Resolution order matches Python cqlsh: keyspace, table, index, MV, type,
@@ -110,6 +113,34 @@ pub async fn execute(session: &CqlSession, args: &str, writer: &mut dyn Write) -
         let name = strip_quotes(args);
         describe_object(session, name, writer).await
     }
+}
+
+/// DESCRIBE kinds only the server implements, e.g. `COMMANDS` (the commands
+/// `EXECUTE COMMAND` accepts, scylladb/scylladb#31923).
+const SERVER_SIDE_KINDS: &[&str] = &["COMMANDS"];
+
+/// Send `DESCRIBE <args>` to the server and print each row's `create_statement`,
+/// like Python cqlsh's `describe_element`. A server error (e.g. one without the
+/// kind) propagates; callers print its message like Python cqlsh does.
+async fn describe_on_server(
+    session: &CqlSession,
+    args: &str,
+    writer: &mut dyn Write,
+) -> Result<()> {
+    let result = session.execute_query(&format!("DESCRIBE {args}")).await?;
+    write_create_statements(&result, writer)
+}
+
+fn write_create_statements(
+    result: &crate::driver::CqlResult,
+    writer: &mut dyn Write,
+) -> Result<()> {
+    for row in &result.rows {
+        if let Some(stmt) = row.get_by_name("create_statement", &result.columns) {
+            writeln!(writer, "\n{stmt}")?;
+        }
+    }
+    Ok(())
 }
 
 /// Resolve a bare or qualified name across all schema object types.
@@ -1468,6 +1499,39 @@ fn format_create_mv_ddl(parts: &MvDdlParts<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_is_sent_to_server() {
+        assert!(SERVER_SIDE_KINDS.contains(&"COMMANDS"));
+    }
+
+    #[test]
+    fn write_create_statements_like_python_describe_element() {
+        use crate::driver::{CqlColumn, CqlResult, CqlRow, CqlValue};
+        let col = |n: &str| CqlColumn {
+            name: n.to_string(),
+            type_name: "text".to_string(),
+        };
+        let row = |name: &str, stmt: &str| CqlRow {
+            values: vec![
+                CqlValue::Text(name.to_string()),
+                CqlValue::Text(stmt.to_string()),
+            ],
+        };
+        let result = CqlResult {
+            columns: vec![col("name"), col("create_statement")],
+            rows: vec![row("a", "cmd_a(x int)"), row("b", "cmd_b()")],
+            has_rows: true,
+            tracing_id: None,
+            warnings: vec![],
+        };
+        let mut out = Vec::new();
+        write_create_statements(&result, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\ncmd_a(x int)\n\ncmd_b()\n"
+        );
+    }
 
     #[test]
     fn system_keyspace_detection() {

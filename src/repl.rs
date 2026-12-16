@@ -601,7 +601,8 @@ fn dispatch_input<'a>(
             let mut buf = Vec::new();
             match describe::execute(session, args, &mut buf).await {
                 Ok(()) => shell.display_output(&buf, ""),
-                Err(e) => eprintln!("Error: {e}"),
+                // Python cqlsh prints only the server message for DESCRIBE errors.
+                Err(e) => eprintln!("{}", error::classify_error(&e).message),
             }
             return;
         }

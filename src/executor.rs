@@ -290,7 +290,8 @@ pub fn execute_single_statement<'a>(
                     let _ = writer.write_all(&buf);
                 }
                 Err(e) => {
-                    eprintln!("Error: {e}");
+                    // Python cqlsh prints only the server message for DESCRIBE errors.
+                    eprintln!("{}", error::classify_error(&e).message);
                     return false;
                 }
             }
