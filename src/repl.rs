@@ -538,10 +538,10 @@ fn dispatch_input<'a>(
                         }
                     }
                     *session = new_session;
-                    shell.outputln("Login successful.");
                 }
                 Err(e) => {
-                    eprintln!("Login failed: {e}");
+                    let msg = error::format_connect_error(&e, &config.host, config.port);
+                    eprintln!("{}", shell.colorizer.colorize_error(&msg));
                 }
             }
             return;

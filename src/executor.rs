@@ -411,7 +411,8 @@ pub fn execute_single_statement<'a>(
                     *session = new_session;
                 }
                 Err(e) => {
-                    eprintln!("{}", error::format_error_colored(&e, colorizer));
+                    let msg = error::format_connect_error(&e, &config.host, config.port);
+                    eprintln!("{}", colorizer.colorize_error(&msg));
                     return false;
                 }
             }

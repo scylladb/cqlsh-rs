@@ -3,7 +3,10 @@
 //! Maps scylla driver error types to Python cqlsh-compatible error names
 //! and strips verbose driver boilerplate to produce clean messages.
 
-use scylla::errors::{DbError, ExecutionError, RequestAttemptError, RequestError};
+use scylla::errors::{
+    ConnectionError, ConnectionPoolError, ConnectionSetupRequestErrorKind, DbError, ExecutionError,
+    RequestAttemptError, RequestError,
+};
 
 /// Error categories matching Python cqlsh error display names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +153,45 @@ pub fn format_error(error: &anyhow::Error) -> String {
         ),
         None => format!("{}: {}", classified.category, classified.message),
     }
+}
+
+/// Format a failed connect the way Python cqlsh does:
+/// `('Unable to connect to any servers', {'host:port': AuthenticationFailed('...')})`.
+/// The per-host reason is only known for authentication failures; other
+/// failures keep the bare `{'host:port'}` form.
+pub fn format_connect_error(error: &anyhow::Error, host: &str, port: u16) -> String {
+    let addr = format!("{host}:{port}");
+    match auth_failure_reason(error, &addr) {
+        Some(reason) => format!(
+            "('Unable to connect to any servers', {{'{addr}': AuthenticationFailed('{reason}')}})"
+        ),
+        None => format!("('Unable to connect to any servers', {{'{addr}'}})"),
+    }
+}
+
+fn auth_failure_reason(error: &anyhow::Error, addr: &str) -> Option<String> {
+    error.chain().find_map(|cause| {
+        let ConnectionPoolError::Broken {
+            last_connection_error: ConnectionError::ConnectionSetupRequestError(req),
+        } = cause.downcast_ref::<ConnectionPoolError>()?
+        else {
+            return None;
+        };
+        match &req.error {
+            ConnectionSetupRequestErrorKind::DbError(db @ DbError::AuthenticationError, msg) => {
+                let category = categorize_db_error(db);
+                Some(format!(
+                    "Failed to authenticate to {addr}: Error from server: code={:04X} [{}] message=\"{msg}\"",
+                    category.error_code().unwrap_or(0),
+                    category.server_label(),
+                ))
+            }
+            ConnectionSetupRequestErrorKind::MissingAuthentication => {
+                Some("Remote end requires authentication".to_string())
+            }
+            _ => None,
+        }
+    })
 }
 
 /// Format a classified error with optional color (red bold when enabled).

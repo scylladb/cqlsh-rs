@@ -73,9 +73,8 @@ async fn main() -> Result<()> {
                 eprintln!("{uds_err}");
             } else {
                 eprintln!(
-                    "Connection error: ('Unable to connect to any servers', \
-                     {{'{}:{}'}})",
-                    config.host, config.port
+                    "Connection error: {}",
+                    cqlsh_rs::error::format_connect_error(&e, &config.host, config.port)
                 );
             }
             if config.debug {
