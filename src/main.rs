@@ -38,7 +38,11 @@ async fn main() -> Result<()> {
         std::process::exit(1);
     }
 
-    let config = load_config(&cli)?;
+    let mut config = load_config(&cli)?;
+    // Like Python cqlsh: a username without a password asks for one.
+    if config.username.is_some() && config.password.is_none() {
+        config.password = Some(cqlsh_rs::repl::prompt_password()?);
+    }
     cqlsh_rs::driver::types::set_display_precision(
         config.cqlshrc.ui.float_precision,
         config.cqlshrc.ui.double_precision,

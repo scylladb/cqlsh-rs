@@ -19,6 +19,8 @@ pub struct CqlSession {
     driver: ScyllaDriver,
     /// Current keyspace (updated on USE commands).
     current_keyspace: Option<String>,
+    /// User this session authenticated as (changes on LOGIN).
+    pub username: Option<String>,
     /// Display name for the connection (host:port).
     pub connection_display: String,
     /// Cluster name retrieved after connecting.
@@ -86,6 +88,7 @@ impl CqlSession {
         Ok(CqlSession {
             driver,
             current_keyspace: config.keyspace.clone(),
+            username: config.username.clone(),
             connection_display,
             cluster_name,
             cql_version,

@@ -33,6 +33,47 @@ const DEFAULT_HISTORY_SIZE: usize = 1000;
 /// Continuation prompt for multi-line input (matches Python cqlsh).
 const CONTINUATION_PROMPT: &str = "   ... ";
 
+/// Ask for a password on stderr like Python's `getpass`: no echo on a
+/// terminal, a plain line from stdin otherwise.
+pub fn prompt_password() -> io::Result<String> {
+    use crossterm::event::{read, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    eprint!("Password: ");
+    io::stderr().flush()?;
+    if !io::stdin().is_terminal() {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_string());
+    }
+    crossterm::terminal::enable_raw_mode()?;
+    let mut pass = String::new();
+    let result = loop {
+        match read() {
+            Ok(Event::Key(KeyEvent {
+                code,
+                modifiers,
+                kind: KeyEventKind::Press,
+                ..
+            })) => match code {
+                KeyCode::Enter => break Ok(()),
+                KeyCode::Char('c' | 'd') if modifiers.contains(KeyModifiers::CONTROL) => {
+                    break Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"))
+                }
+                KeyCode::Char(c) => pass.push(c),
+                KeyCode::Backspace => {
+                    pass.pop();
+                }
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(e) => break Err(e),
+        }
+    };
+    crossterm::terminal::disable_raw_mode()?;
+    eprintln!();
+    result.map(|()| pass)
+}
+
 /// Build the primary prompt string matching Python cqlsh format.
 ///
 /// Format: `[username@]cqlsh[:keyspace]> `
@@ -195,7 +236,6 @@ pub async fn run(session: &mut CqlSession, config: &MergedConfig) -> Result<()> 
         let _ = rl.load_history(path);
     }
 
-    let username = config.username.as_deref();
     let mut stmt_parser = StatementParser::new();
     let colorizer = CqlColorizer::new(color_enabled);
     let mut shell = ShellState {
@@ -214,7 +254,7 @@ pub async fn run(session: &mut CqlSession, config: &MergedConfig) -> Result<()> 
 
     loop {
         let prompt = if stmt_parser.is_empty() {
-            build_prompt(username, session.current_keyspace())
+            build_prompt(session.username.as_deref(), session.current_keyspace())
         } else {
             CONTINUATION_PROMPT.to_string()
         };
@@ -513,17 +553,9 @@ fn dispatch_input<'a>(
             let parts: Vec<&str> = args.splitn(2, char::is_whitespace).collect();
             let new_user = parts[0].to_string();
             let new_pass = if parts.len() > 1 {
-                Some(parts[1].to_string())
+                Some(parts[1].trim_matches('\'').to_string())
             } else {
-                // Prompt for password
-                eprint!("Password: ");
-                let _ = io::stderr().flush();
-                let mut pass = String::new();
-                if io::stdin().read_line(&mut pass).is_ok() {
-                    Some(pass.trim().to_string())
-                } else {
-                    None
-                }
+                prompt_password().ok()
             };
             // Reconnect with new credentials
             let prev_keyspace = session.current_keyspace().map(str::to_string);
