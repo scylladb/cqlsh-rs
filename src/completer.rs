@@ -173,6 +173,7 @@ const DESCRIBE_SUB_COMMANDS: &[&str] = &[
     "AGGREGATE",
     "AGGREGATES",
     "CLUSTER",
+    "COMMANDS",
     "FULL",
     "FUNCTION",
     "FUNCTIONS",
@@ -963,6 +964,8 @@ mod tests {
         let pairs = c.complete_for_context(&CompletionContext::DescribeTarget, "KEY");
         assert!(pairs.iter().any(|p| p.replacement == "KEYSPACE"));
         assert!(pairs.iter().any(|p| p.replacement == "KEYSPACES"));
+        let pairs = c.complete_for_context(&CompletionContext::DescribeTarget, "COM");
+        assert!(pairs.iter().any(|p| p.replacement == "COMMANDS"));
     }
 
     #[test]

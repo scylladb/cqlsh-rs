@@ -738,3 +738,34 @@ fn test_describe_schema() {
 
     drop_test_keyspace(scylla, &ks);
 }
+
+// ---------------------------------------------------------------------------
+// DESCRIBE COMMANDS — server-side only (#223, scylladb/scylladb#31923)
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "requires Docker"]
+fn test_describe_commands_goes_to_server() {
+    let scylla = get_scylla();
+
+    let output = cqlsh_cmd(scylla)
+        .args(["-e", "DESCRIBE COMMANDS"])
+        .output()
+        .expect("failed to run cqlsh-rs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    // Never resolved client-side as an object name.
+    assert!(
+        !stdout.contains("not found in schema"),
+        "DESCRIBE COMMANDS must go to the server, got: {stdout}"
+    );
+    if output.status.success() {
+        // Server supports it: prints the create_statement column.
+        assert!(!stdout.trim().is_empty(), "expected command list");
+    } else {
+        // Older server: its error message is printed bare, like Python cqlsh.
+        assert!(!stderr.trim().is_empty(), "expected server error");
+        assert!(!stderr.starts_with("Error:"), "got: {stderr}");
+    }
+}
