@@ -24,6 +24,7 @@ COPY [keyspace.]table [(column1, column2, ...)] TO 'filename'|STDOUT [WITH optio
 | `DECIMALSEP` | `.` | Decimal separator |
 | `THOUSANDSSEP` | | Thousands separator |
 | `BOOLSTYLE` | `True,False` | Boolean representation |
+| `CONFIGFILE` | | Read options from the `[copy]`, `[copy-to]`, `[copy:ks.table]` and `[copy-to:ks.table]` sections of an INI file, in that order; `WITH` options win. See [COPY FROM](copy-from.md#configfile) |
 | `PAGESIZE` | `1000` | Rows per page |
 | `MAXOUTPUTSIZE` | unlimited | Maximum rows to export |
 | `BEGINTOKEN` / `ENDTOKEN` | | Export only rows with `token(pk)` in `(BEGINTOKEN, ENDTOKEN]` |

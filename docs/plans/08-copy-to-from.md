@@ -52,6 +52,7 @@ Implement the COPY TO and COPY FROM commands with 100% option compatibility, par
 | 12 | PAGETIMEOUT option | Integration: timeout behavior |
 | 13 | MAXREQUESTS (concurrent page fetching) | Integration: parallelism |
 | 14 | BEGINTOKEN, ENDTOKEN (token range) | Integration: range export |
+| ✅ 14b | CONFIGFILE ([copy], [copy-to], [copy:ks.table], [copy-to:ks.table]) | Unit: configfile_sections_and_precedence |
 | 15 | MAXOUTPUTSIZE (row limit) | Unit: row limiting |
 | 16 | REPORTFREQUENCY (progress reporting) | Manual: progress display |
 | 17 | Stdout output (COPY TO STDOUT) | Unit: stdout mode |
@@ -75,6 +76,9 @@ Implement the COPY TO and COPY FROM commands with 100% option compatibility, par
 | ⬜ 13 | REPORTFREQUENCY (progress reporting) | Manual: progress display |
 | ⬜ 14 | Stdin input (COPY FROM STDIN) | Unit: stdin mode |
 | ✅ 15 | SKIPCOLS (comma-separated CSV columns to skip) | Unit: parse_copy_from_skipcols; Integration: test_reading_counters_with_skip_cols |
+| ✅ 16 | MAXROWS, SKIPROWS (row limits, Python counting) | Unit: parse_copy_from_maxrows_skiprows; Integration: copy_from_rows_and_number_format_options |
+| ✅ 17 | DECIMALSEP, THOUSANDSSEP, BOOLSTYLE (parsing) | Unit: delocalize_field_applies_separators_and_boolstyle; Integration: copy_from_rows_and_number_format_options |
+| ✅ 18 | CONFIGFILE (sections, command line wins) | Unit: configfile_sections_and_precedence; Integration: copy_from_configfile |
 
 ### Acceptance Criteria
 
