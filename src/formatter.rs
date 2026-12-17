@@ -11,6 +11,14 @@ use comfy_table::{Cell, CellAlignment, ContentArrangement, Table};
 use crate::colorizer::CqlColorizer;
 use crate::driver::{CqlColumn, CqlResult, CqlRow};
 
+/// Result footer, e.g. `(3 rows)`.
+///
+/// Python cqlsh always uses the plural, so a single row is `(1 rows)`.
+/// Tools that scrape cqlsh output compare against that exact text.
+fn row_count_footer(row_count: usize) -> String {
+    format!("({row_count} rows)")
+}
+
 /// Format and print query results in tabular format.
 ///
 /// Uses comfy-table for proper column alignment. Columns render at natural width
@@ -63,13 +71,7 @@ pub fn print_tabular(result: &CqlResult, colorizer: &CqlColorizer, writer: &mut 
     }
     writeln!(writer).ok();
     let row_count = result.rows.len();
-    writeln!(
-        writer,
-        "({} row{})",
-        row_count,
-        if row_count == 1 { "" } else { "s" }
-    )
-    .ok();
+    writeln!(writer, "{}", row_count_footer(row_count)).ok();
     writeln!(writer).ok();
 }
 
@@ -118,13 +120,7 @@ pub fn print_expanded(result: &CqlResult, colorizer: &CqlColorizer, writer: &mut
     }
 
     let row_count = result.rows.len();
-    writeln!(
-        writer,
-        "({} row{})",
-        row_count,
-        if row_count == 1 { "" } else { "s" }
-    )
-    .ok();
+    writeln!(writer, "{}", row_count_footer(row_count)).ok();
     writeln!(writer).ok();
 }
 
@@ -476,15 +472,10 @@ impl<'w> StreamingTableFormatter<'w> {
         }
 
         if self.row_count == 0 {
-            writeln!(self.writer, "\n(0 rows)\n")?;
+            writeln!(self.writer, "\n{}\n", row_count_footer(0))?;
         } else {
             writeln!(self.writer)?;
-            writeln!(
-                self.writer,
-                "({} row{})",
-                self.row_count,
-                if self.row_count == 1 { "" } else { "s" }
-            )?;
+            writeln!(self.writer, "{}", row_count_footer(self.row_count))?;
             writeln!(self.writer)?;
         }
 
@@ -696,7 +687,17 @@ mod tests {
     }
 
     #[test]
-    fn single_row_says_row_not_rows() {
+    fn expanded_single_row_footer_is_plural() {
+        let mut result = sample_result();
+        result.rows.truncate(1);
+        let mut buf = Vec::new();
+        print_expanded(&result, &no_color(), &mut buf);
+        let output = String::from_utf8(buf).unwrap();
+        assert!(output.contains("(1 rows)"));
+    }
+
+    #[test]
+    fn single_row_footer_is_plural() {
         let result = CqlResult {
             columns: vec![CqlColumn {
                 name: "id".to_string(),
@@ -712,8 +713,7 @@ mod tests {
         let mut buf = Vec::new();
         print_tabular(&result, &no_color(), &mut buf);
         let output = String::from_utf8(buf).unwrap();
-        assert!(output.contains("(1 row)"));
-        assert!(!output.contains("(1 rows)"));
+        assert!(output.contains("(1 rows)"));
     }
 
     #[test]
@@ -1045,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn streaming_finish_one_row_singular() {
+    fn streaming_finish_one_row_plural() {
         let cols = vec![make_col("id", "int")];
         let color = no_color();
         let mut buf: Vec<u8> = Vec::new();
@@ -1053,8 +1053,7 @@ mod tests {
         fmt.add_row(make_row(vec![CqlValue::Int(1)])).unwrap();
         fmt.finish().unwrap();
         let output = String::from_utf8(buf).unwrap();
-        assert!(output.contains("(1 row)"));
-        assert!(!output.contains("(1 rows)"));
+        assert!(output.contains("(1 rows)"));
     }
 
     #[test]
