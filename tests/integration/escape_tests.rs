@@ -178,7 +178,7 @@ fn test_special_chars_roundtrip() {
             execute_cql_output_direct(scylla, &format!("SELECT val FROM {ks}.esc WHERE id = {id}"));
         // Row should exist
         assert!(
-            output.contains("(1 row)"),
+            output.contains("(1 rows)"),
             "Expected 1 row for id={id}: {output}"
         );
     }

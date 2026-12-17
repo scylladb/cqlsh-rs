@@ -563,7 +563,7 @@ fn test_multiline_statements() {
 
 #[test]
 #[ignore = "requires Docker"]
-fn test_row_count_singular() {
+fn test_row_count_one_row_plural() {
     let scylla = get_scylla();
     let ks = create_test_keyspace(scylla, "rowcount1");
 
@@ -580,8 +580,8 @@ fn test_row_count_singular() {
 
     let output = execute_cql_output_direct(scylla, &format!("SELECT * FROM {ks}.rc"));
     assert!(
-        output.contains("(1 row)") && !output.contains("(1 rows)"),
-        "Expected '(1 row)' singular: {output}"
+        output.contains("(1 rows)"),
+        "Expected '(1 rows)', as Python cqlsh prints: {output}"
     );
 
     drop_test_keyspace(scylla, &ks);
