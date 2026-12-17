@@ -17,6 +17,7 @@ pub mod repl;
 pub mod schema_cache;
 pub mod session;
 pub mod shell_completions;
+pub mod switch_command;
 
 use std::io::Write;
 

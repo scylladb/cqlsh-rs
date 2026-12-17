@@ -365,17 +365,20 @@ fn test_tracing() {
 fn test_tracing_off_message() {
     let scylla = get_scylla();
 
+    // Like Python cqlsh, TRACING OFF when tracing is already off is reported on stderr.
     let output = cqlsh_cmd(scylla)
         .args(["-e", "TRACING OFF"])
         .output()
         .expect("failed to execute cqlsh-rs");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
     assert!(
-        stdout.contains("Tracing is disabled"),
-        "Expected 'Tracing is disabled' confirmation in output: {stdout}"
+        stderr.contains("Tracing is not enabled."),
+        "Expected 'Tracing is not enabled.' on stderr: {stderr}"
     );
+    assert!(!stdout.contains("Tracing"), "Unexpected stdout: {stdout}");
 }
 
 #[test]
@@ -384,19 +387,111 @@ fn test_tracing_toggle_messages() {
     let scylla = get_scylla();
 
     let output = cqlsh_cmd(scylla)
-        .args(["-e", "TRACING ON; TRACING OFF"])
+        .args(["-e", "TRACING; TRACING ON; TRACING; TRACING OFF; TRACING"])
         .output()
         .expect("failed to execute cqlsh-rs");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success());
     assert!(
-        stdout.contains("Tracing is enabled"),
-        "Expected 'Tracing is enabled' in output: {stdout}"
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        [
+            "Tracing is currently disabled. Use TRACING ON to enable.",
+            "Now Tracing is enabled",
+            "Tracing is currently enabled. Use TRACING OFF to disable",
+            "Disabled Tracing.",
+            "Tracing is currently disabled. Use TRACING ON to enable.",
+        ],
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+#[ignore = "requires Docker"]
+fn test_tracing_on_when_already_on() {
+    let scylla = get_scylla();
+
+    let output = cqlsh_cmd(scylla)
+        .args(["-e", "TRACING ON; TRACING ON"])
+        .output()
+        .expect("failed to execute cqlsh-rs");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains("Now Tracing is enabled"),
+        "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("Tracing is disabled"),
-        "Expected 'Tracing is disabled' in output: {stdout}"
+        stderr.contains("Tracing is already enabled. Use TRACING OFF to disable."),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+#[ignore = "requires Docker"]
+fn test_expand_switch_messages_stdin() {
+    let scylla = get_scylla();
+
+    let output = cqlsh_cmd(scylla)
+        .write_stdin("EXPAND;\nEXPAND ON;\nEXPAND ON;\nEXPAND OFF;\nEXPAND OFF;\n")
+        .output()
+        .expect("failed to execute cqlsh-rs");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        [
+            "Expanded output is currently disabled. Use EXPAND ON to enable.",
+            "Now Expanded output is enabled",
+            "Disabled Expanded output.",
+        ],
+        "stdout: {stdout}"
+    );
+    assert!(
+        stderr.contains("Expanded output is already enabled. Use EXPAND OFF to disable."),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("Expanded output is not enabled."),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+#[ignore = "requires Docker"]
+fn test_expand_on_switches_to_vertical_output() {
+    let scylla = get_scylla();
+
+    let output = cqlsh_cmd(scylla)
+        .args([
+            "-e",
+            "EXPAND ON; SELECT key FROM system.local; EXPAND OFF; SELECT key FROM system.local",
+        ])
+        .output()
+        .expect("failed to execute cqlsh-rs");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (expanded, tabular) = stdout
+        .split_once("Disabled Expanded output.")
+        .expect("missing EXPAND OFF message");
+    assert!(expanded.contains("@ Row 1"), "stdout: {stdout}");
+    assert!(!tabular.contains("@ Row"), "stdout: {stdout}");
+    assert!(
+        tabular.contains("(1 rows)") || tabular.contains("(1 row)"),
+        "stdout: {stdout}"
     );
 }
 

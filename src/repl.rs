@@ -24,6 +24,7 @@ use crate::formatter;
 use crate::parser::{self, ParseResult, StatementParser};
 use crate::schema_cache::SchemaCache;
 use crate::session::CqlSession;
+use crate::switch_command::{self, SwitchStream};
 
 /// Default history file path: ~/.cassandra/cql_history
 const DEFAULT_HISTORY_DIR: &str = ".cassandra";
@@ -105,6 +106,14 @@ impl ShellState {
         println!("{text}");
         if let Some(ref mut f) = self.capture_file {
             let _ = writeln!(f, "{text}");
+        }
+    }
+
+    /// Print a switch command's message: stdout (and capture) or stderr.
+    fn print_switch_outcome(&mut self, outcome: &switch_command::SwitchOutcome) {
+        match outcome.stream {
+            SwitchStream::Stdout => self.outputln(&outcome.message),
+            SwitchStream::Stderr => eprintln!("{}", outcome.message),
         }
     }
 
@@ -353,34 +362,28 @@ fn dispatch_input<'a>(
         }
 
         // Handle TRACING
-        if upper == "TRACING" || upper == "TRACING OFF" {
-            session.set_tracing(false);
-            shell.outputln("Tracing is disabled");
-            return;
-        }
-        if upper == "TRACING ON" {
-            session.set_tracing(true);
-            shell.outputln("Tracing is enabled");
+        if let Some(requested) = switch_command::parse_switch(&upper, "TRACING") {
+            let outcome = switch_command::execute_switch(
+                "TRACING",
+                "Tracing",
+                session.is_tracing_enabled(),
+                requested,
+            );
+            session.set_tracing(outcome.state);
+            shell.print_switch_outcome(&outcome);
             return;
         }
 
         // Handle EXPAND
-        if upper == "EXPAND" {
-            if shell.expand {
-                shell.outputln("Expanded output is currently enabled. Use EXPAND OFF to disable.");
-            } else {
-                shell.outputln("Expanded output is currently disabled. Use EXPAND ON to enable.");
-            }
-            return;
-        }
-        if upper == "EXPAND ON" {
-            shell.expand = true;
-            shell.outputln("Now printing expanded output.");
-            return;
-        }
-        if upper == "EXPAND OFF" {
-            shell.expand = false;
-            shell.outputln("Disabled expanded output.");
+        if let Some(requested) = switch_command::parse_switch(&upper, "EXPAND") {
+            let outcome = switch_command::execute_switch(
+                "EXPAND",
+                "Expanded output",
+                shell.expand,
+                requested,
+            );
+            shell.expand = outcome.state;
+            shell.print_switch_outcome(&outcome);
             return;
         }
 
