@@ -6,6 +6,7 @@ use crate::colorizer::CqlColorizer;
 use crate::config::MergedConfig;
 use crate::parser::{self, ParseResult, StatementParser};
 use crate::session::CqlSession;
+use crate::switch_command::{self, SwitchStream};
 use crate::{describe, error, formatter};
 
 /// Execute a CQL string from the `-e` flag (semicolon-separated statements).
@@ -34,10 +35,19 @@ pub async fn execute_cql_string(
     let statements = parser::parse_batch(cql_string);
     let mut had_error = false;
     let mut debug = config.debug;
+    let mut expand = false;
 
     for stmt in statements {
         if !execute_single_statement(
-            session, config, colorizer, &mut debug, &stmt, None, 0, writer,
+            session,
+            config,
+            colorizer,
+            &mut debug,
+            &mut expand,
+            &stmt,
+            None,
+            0,
+            writer,
         )
         .await
         {
@@ -87,6 +97,7 @@ pub async fn execute_cql_reader<R: io::BufRead>(
     let mut stmt_parser = StatementParser::new();
     let mut had_error = false;
     let mut debug = config.debug;
+    let mut expand = false;
     let mut line_number: usize = 0;
     let mut stmt_start_line: usize = 1;
 
@@ -112,6 +123,7 @@ pub async fn execute_cql_reader<R: io::BufRead>(
                 config,
                 colorizer,
                 &mut debug,
+                &mut expand,
                 clean,
                 Some(source_name),
                 stmt_start_line,
@@ -131,6 +143,7 @@ pub async fn execute_cql_reader<R: io::BufRead>(
                     config,
                     colorizer,
                     &mut debug,
+                    &mut expand,
                     &stmt,
                     Some(source_name),
                     stmt_start_line,
@@ -155,7 +168,8 @@ pub async fn execute_cql_reader<R: io::BufRead>(
 /// Execute a single CQL statement or shell command in non-interactive mode.
 ///
 /// Output is written to `writer`; errors and warnings are written to stderr.
-/// `debug` is mutable so that `DEBUG ON/OFF` affects subsequent statements.
+/// `debug` and `expand` are mutable so that `DEBUG ON/OFF` and `EXPAND ON/OFF`
+/// affect subsequent statements.
 ///
 /// Returns `true` on success, `false` on error.
 #[allow(clippy::too_many_arguments)]
@@ -164,6 +178,7 @@ pub fn execute_single_statement<'a>(
     config: &'a MergedConfig,
     colorizer: &'a CqlColorizer,
     debug: &'a mut bool,
+    expand: &'a mut bool,
     input: &'a str,
     source_name: Option<&'a str>,
     line_number: usize,
@@ -253,15 +268,21 @@ pub fn execute_single_statement<'a>(
             }
             return true;
         }
-        if upper == "TRACING OFF" || upper == "TRACING" {
-            session.set_tracing(false);
-            let _ = writeln!(writer, "Tracing is disabled");
-            return true;
+        if let Some(requested) = switch_command::parse_switch(&upper, "TRACING") {
+            let outcome = switch_command::execute_switch(
+                "TRACING",
+                "Tracing",
+                session.is_tracing_enabled(),
+                requested,
+            );
+            session.set_tracing(outcome.state);
+            return print_switch_outcome(&outcome, source_name, line_number, writer);
         }
-        if upper == "TRACING ON" {
-            session.set_tracing(true);
-            let _ = writeln!(writer, "Tracing is enabled");
-            return true;
+        if let Some(requested) = switch_command::parse_switch(&upper, "EXPAND") {
+            let outcome =
+                switch_command::execute_switch("EXPAND", "Expanded output", *expand, requested);
+            *expand = outcome.state;
+            return print_switch_outcome(&outcome, source_name, line_number, writer);
         }
         if upper == "SHOW VERSION" {
             let _ = writeln!(writer, "[cqlsh {}]", env!("CARGO_PKG_VERSION"));
@@ -341,6 +362,7 @@ pub fn execute_single_statement<'a>(
                         config,
                         colorizer,
                         debug,
+                        expand,
                         clean,
                         Some(&source_name_str),
                         src_stmt_start,
@@ -359,6 +381,7 @@ pub fn execute_single_statement<'a>(
                             config,
                             colorizer,
                             debug,
+                            expand,
                             &stmt,
                             Some(&source_name_str),
                             src_stmt_start,
@@ -471,9 +494,6 @@ pub fn execute_single_statement<'a>(
             || upper == "HELP"
             || upper == "?"
             || upper.starts_with("HELP ")
-            || upper == "EXPAND"
-            || upper == "EXPAND ON"
-            || upper == "EXPAND OFF"
             || upper == "PAGING"
             || upper == "PAGING ON"
             || upper == "PAGING OFF"
@@ -494,7 +514,11 @@ pub fn execute_single_statement<'a>(
 
                 if !result.columns.is_empty() {
                     let mut buf = Vec::new();
-                    formatter::print_tabular(&result, colorizer, &mut buf);
+                    if *expand {
+                        formatter::print_expanded(&result, colorizer, &mut buf);
+                    } else {
+                        formatter::print_tabular(&result, colorizer, &mut buf);
+                    }
                     let _ = writer.write_all(&buf);
                 }
 
@@ -535,6 +559,31 @@ pub fn execute_single_statement<'a>(
             }
         }
     })
+}
+
+/// Print a switch command's message the way Python's `SwitchCommand` does.
+///
+/// "already enabled" / "not enabled" go to stderr through `printerr`, which in
+/// Python also marks the statement as failed, so this returns `false` for them.
+fn print_switch_outcome(
+    outcome: &switch_command::SwitchOutcome,
+    source_name: Option<&str>,
+    line_number: usize,
+    writer: &mut dyn Write,
+) -> bool {
+    match outcome.stream {
+        SwitchStream::Stdout => {
+            let _ = writeln!(writer, "{}", outcome.message);
+            true
+        }
+        SwitchStream::Stderr => {
+            match source_name {
+                Some(src) => eprintln!("{src}:{line_number}:{}", outcome.message),
+                None => eprintln!("{}", outcome.message),
+            }
+            false
+        }
+    }
 }
 
 fn strip_quotes(s: &str) -> &str {
