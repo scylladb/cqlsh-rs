@@ -342,6 +342,7 @@ jobs:
   publish-crate:
     name: Publish to crates.io
     runs-on: ubuntu-latest
+    environment: release
     needs: [integration-test]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -360,6 +361,7 @@ jobs:
   docker:
     name: Docker Image (multi-arch)
     runs-on: ubuntu-latest
+    environment: release
     needs: [build, integration-test]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
