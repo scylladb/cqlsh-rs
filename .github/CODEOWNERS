@@ -1,0 +1,8 @@
+# Changes here run with release secrets or change what ships, so they need
+# an owner's review (enforced by the protect-main ruleset).
+/.github/        @fruch
+/Cargo.toml      @fruch
+/Cargo.lock      @fruch
+/Dockerfile      @fruch
+/Formula/        @fruch
+/scripts/        @fruch
