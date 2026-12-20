@@ -427,9 +427,11 @@ jobs:
       - name: Extract release info
         id: extract
         if: steps.release.outputs.releases_created == 'true'
+        env:
+          RELEASES: ${{ steps.release.outputs.releases }}
         run: |
-          TAG=$(echo '${{ steps.release.outputs.releases }}' | jq -r '.[0].tag')
-          VERSION=$(echo '${{ steps.release.outputs.releases }}' | jq -r '.[0].version')
+          TAG=$(jq -r '.[0].tag' <<< "$RELEASES")
+          VERSION=$(jq -r '.[0].version' <<< "$RELEASES")
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "::notice::Released ${TAG} (${VERSION})"

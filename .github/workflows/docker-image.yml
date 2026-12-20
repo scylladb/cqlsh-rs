@@ -61,9 +61,11 @@ jobs:
       # ---------------------------------------------------------------------
       - name: Resolve image under test
         id: image
+        env:
+          INPUT_IMAGE: ${{ inputs.image }}
         run: |
-          if [ -n "${{ inputs.image }}" ]; then
-            echo "name=${{ inputs.image }}" >> "$GITHUB_OUTPUT"
+          if [ -n "$INPUT_IMAGE" ]; then
+            echo "name=$INPUT_IMAGE" >> "$GITHUB_OUTPUT"
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "name=cqlsh-rs:ci" >> "$GITHUB_OUTPUT"
