@@ -1,0 +1,10 @@
+# Changes here run with release secrets or change what ships, so they need
+# an owner's review (enforced by the protect-main ruleset).
+/.github/        @fruch @scylladb/qa-admin
+/Cargo.toml      @fruch @scylladb/qa-admin
+/Cargo.lock      @fruch @scylladb/qa-admin
+/Dockerfile      @fruch @scylladb/qa-admin
+/Formula/        @fruch @scylladb/qa-admin
+/release-plz.toml @fruch @scylladb/qa-admin
+/renovate.json   @fruch @scylladb/qa-admin
+/scripts/        @fruch @scylladb/qa-admin
