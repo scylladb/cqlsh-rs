@@ -32,10 +32,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # ── Failure path: checkout, download artifacts, analyze ────────
+      # No `ref:`: workflow_run checks out the default branch, so the analysis
+      # script always comes from main. Checking out the PR head here would run
+      # a fork's version of the script with this job's write token.
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         if: github.event.workflow_run.conclusion == 'failure'
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Download test results
         if: github.event.workflow_run.conclusion == 'failure'
@@ -126,10 +127,11 @@ jobs:
         env:
           CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
         with:
           script: |
             const fs = require('fs');
-            const prNumber = ${{ steps.pr.outputs.number }};
+            const prNumber = Number(process.env.PR_NUMBER);
             const marker = '<!-- cqlsh-rs-ci-summary -->';
             const conclusion = process.env.CI_CONCLUSION;
             const runUrl = process.env.RUN_URL;
