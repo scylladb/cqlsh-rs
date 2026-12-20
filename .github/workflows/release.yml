@@ -98,9 +98,10 @@ jobs:
       # Package the binary
       - name: Package binary
         shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          VERSION="${{ inputs.tag }}"
-          VERSION="${VERSION#v}"
+          VERSION="${TAG#v}"
           ARCHIVE_NAME="${BINARY_NAME}-${VERSION}-${{ matrix.target }}"
 
           mkdir -p "staging/${ARCHIVE_NAME}"
@@ -258,9 +259,10 @@ jobs:
 
       - name: Generate release notes
         id: notes
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          VERSION="${{ inputs.tag }}"
-          VERSION="${VERSION#v}"
+          VERSION="${TAG#v}"
           # Get the previous tag for changelog range
           PREV_TAG=$(git tag --sort=-v:refname | grep '^v' | sed -n '2p')
           if [ -z "$PREV_TAG" ]; then

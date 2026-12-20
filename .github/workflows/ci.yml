@@ -427,9 +427,11 @@ jobs:
       - name: Extract release info
         id: extract
         if: steps.release.outputs.releases_created == 'true'
+        env:
+          RELEASES: ${{ steps.release.outputs.releases }}
         run: |
-          TAG=$(echo '${{ steps.release.outputs.releases }}' | jq -r '.[0].tag')
-          VERSION=$(echo '${{ steps.release.outputs.releases }}' | jq -r '.[0].version')
+          TAG=$(jq -r '.[0].tag' <<< "$RELEASES")
+          VERSION=$(jq -r '.[0].version' <<< "$RELEASES")
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "::notice::Released ${TAG} (${VERSION})"
@@ -509,8 +511,9 @@ jobs:
 
       - name: Package binary
         shell: bash
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
-          VERSION="${{ needs.release.outputs.version }}"
           ARCHIVE_NAME="cqlsh-rs-${VERSION}-${{ matrix.target }}"
 
           mkdir -p "staging/${ARCHIVE_NAME}"
@@ -643,9 +646,11 @@ jobs:
       # come from the file generated above, not from the release, so this works
       # even before the assets are downloadable.
       - name: Update Homebrew formula
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           python3 scripts/update_homebrew_formula.py \
-            "${{ needs.release.outputs.version }}" \
+            "$VERSION" \
             --sums release/SHA256SUMS.txt
 
       - name: Commit updated formula to main
