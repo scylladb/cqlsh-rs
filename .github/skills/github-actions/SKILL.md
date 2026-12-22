@@ -104,7 +104,11 @@ permissions:
 |--------|-------|---------|
 | `GITHUB_TOKEN` | Auto-provided | GitHub API access |
 | `ANTHROPIC_API_KEY` | Repository | Claude API for failure analysis |
-| `CARGO_REGISTRY_TOKEN` | Repository | crates.io publishing (future) |
+| `RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY` | `release` environment | GitHub App token for release PRs and pushes to main |
+
+crates.io and Docker Hub use OIDC, not stored tokens: crates.io Trusted
+Publishing, and the `DOCKERHUB_OIDC_CONNECTIONID` variable of the `release`
+environment (Docker org `scylladb`). Jobs that publish need `id-token: write`.
 
 Never hardcode secrets. Use `${{ secrets.SECRET_NAME }}` syntax.
 
