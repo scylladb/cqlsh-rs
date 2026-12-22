@@ -350,10 +350,16 @@ jobs:
           ref: ${{ inputs.tag }}
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
+      # crates.io Trusted Publishing: swap the job's OIDC token for a
+      # short-lived crates.io token (needs id-token: write, set at the top).
+      - name: Get crates.io token
+        id: crates-io-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish to crates.io
-        run: cargo publish --token "${{ secrets.CARGO_REGISTRY_TOKEN }}"
+        run: cargo publish
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
 
   # ---------------------------------------------------------------------------
   # Build and push multi-arch Docker image (linux/amd64 + linux/arm64)

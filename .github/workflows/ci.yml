@@ -365,7 +365,11 @@ jobs:
   #   To set it up:
   #     1. Create a GitHub App with Contents + Pull Requests read/write,
   #        install it on this repo
-  #     2. Add repo secrets RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY
+  #     2. Add RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY as secrets
+  #        of the `release` environment
+  #   crates.io uses Trusted Publishing (no token secret): the crate's
+  #   crates.io settings trust scylladb/cqlsh-rs, workflow ci.yml and
+  #   release.yml, environment `release`.
   # ===========================================================================
   release:
     name: Release
@@ -378,6 +382,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      # crates.io Trusted Publishing: release-plz exchanges the OIDC token
+      # for a short-lived crates.io token, so no CARGO_REGISTRY_TOKEN.
+      id-token: write
 
     concurrency:
       group: release-${{ github.ref_name }}
@@ -406,7 +413,6 @@ jobs:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
       # Create/update a release PR with version bump + CHANGELOG.
       # Uses a GitHub App token because the default GITHUB_TOKEN
