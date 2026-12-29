@@ -85,19 +85,10 @@ jobs:
           path: bench_output.txt
           retention-days: 90
 
-      - name: Ensure gh-pages branch exists
-        run: |
-          if ! git ls-remote --exit-code origin gh-pages >/dev/null 2>&1; then
-            CURRENT_REF=$(git rev-parse HEAD)
-            echo "Creating gh-pages branch..."
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git checkout --orphan gh-pages
-            git reset --hard
-            git commit --allow-empty -m "chore: initialize gh-pages branch"
-            git push origin gh-pages
-            git checkout "$CURRENT_REF"
-          fi
+      # What the new history is based on; see commit-file.sh.
+      - name: Fetch published history
+        if: github.event_name == 'push'
+        run: git fetch --depth=1 origin +refs/heads/gh-pages:refs/remotes/origin/gh-pages
 
       - name: Store results & track history
         uses: benchmark-action/github-action-benchmark@52576c92bccf6ac60c8223ec7eb2565637cae9ba # v1.22.1
@@ -105,8 +96,9 @@ jobs:
           tool: 'customSmallerIsBetter'
           output-file-path: output.json
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          # Only push historical data on main merges (not PRs/schedule)
-          auto-push: ${{ github.event_name == 'push' }}
+          # Only commits to the local gh-pages branch; its push would be
+          # unsigned. The next step commits the data through the API.
+          auto-push: false
           # Alert if any benchmark regresses >50% from baseline
           alert-threshold: '150%'
           # Post PR comments only when the token has write access: not fork PRs,
@@ -118,3 +110,16 @@ jobs:
           # Historical data location on gh-pages branch
           benchmark-data-dir-path: 'dev/bench'
 
+      # Only on main merges (not PRs/schedule). Also when the step above failed:
+      # it commits the history before it comments, so a failed comment must not
+      # lose the entry. With no new commit there is nothing to publish.
+      - name: Publish benchmark history to gh-pages
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for file in dev/bench/data.js dev/bench/index.html; do
+            git show "gh-pages:${file}" > publish.tmp
+            .github/scripts/commit-file.sh publish.tmp "$file" gh-pages origin/gh-pages \
+              "add benchmark result for ${GITHUB_SHA}"
+          done

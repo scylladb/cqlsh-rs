@@ -15,9 +15,13 @@ jobs:
     runs-on: ubuntu-latest
     # Holds the release app secrets; only main can use it.
     environment: release
+    # Each run starts from the latest main, so the last one always wins.
+    concurrency:
+      group: progress-roadmap
+      cancel-in-progress: false
     steps:
       # main is protected by a ruleset that only the release app may bypass,
-      # so push the regenerated SVG with its token instead of GITHUB_TOKEN.
+      # so commit the regenerated SVG with its token instead of GITHUB_TOKEN.
       - name: Generate release app token
         id: app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -28,7 +32,6 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: main
-          token: ${{ steps.app-token.outputs.token }}
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -37,16 +40,9 @@ jobs:
       - name: Generate progress SVG
         run: python3 scripts/generate_progress_svg.py
 
-      - name: Check for changes
-        id: diff
+      - name: Commit updated roadmap
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          git diff --quiet docs/assets/progress-roadmap.svg && echo "changed=false" >> "$GITHUB_OUTPUT" || echo "changed=true" >> "$GITHUB_OUTPUT"
-
-      - name: Commit and push updated roadmap
-        if: steps.diff.outputs.changed == 'true'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/assets/progress-roadmap.svg
-          git commit -m "docs: update progress roadmap SVG [skip ci]"
-          git push
+          .github/scripts/commit-file.sh docs/assets/progress-roadmap.svg \
+            docs/assets/progress-roadmap.svg main HEAD "docs: update progress roadmap SVG [skip ci]"

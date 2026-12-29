@@ -609,9 +609,9 @@ jobs:
       actions: write
 
     steps:
-      # The formula bump is pushed straight to main. main is protected by a
-      # ruleset that only the release app may bypass, so push with its token
-      # (persisted by checkout) instead of GITHUB_TOKEN.
+      # The formula bump is committed straight to main. main is protected by a
+      # ruleset that only the release app may bypass, so commit with its token
+      # instead of GITHUB_TOKEN.
       - name: Generate release app token
         id: app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -621,7 +621,8 @@ jobs:
 
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
-          token: ${{ steps.app-token.outputs.token }}
+          # Latest main, not the pushed commit: the formula is committed there.
+          ref: main
 
       - name: Download release artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -676,20 +677,18 @@ jobs:
 
       - name: Commit updated formula to main
         id: formula
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           if git diff --quiet Formula/cqlsh-rs.rb; then
             echo "Homebrew formula already up to date"
             echo "bumped=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          .github/scripts/commit-file.sh Formula/cqlsh-rs.rb Formula/cqlsh-rs.rb main HEAD \
+            "chore(homebrew): point formula at ${TAG} [skip ci]"
           echo "bumped=true" >> "$GITHUB_OUTPUT"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Formula/cqlsh-rs.rb
-          git commit -m "chore(homebrew): point formula at ${{ needs.release.outputs.tag }} [skip ci]"
-          git fetch origin main
-          git rebase origin/main
-          git push origin HEAD:main
 
       # The bump commit carries [skip ci], so ask for the Homebrew checks
       # explicitly. One run per release — the workflow has no scheduled run
