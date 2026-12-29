@@ -38,6 +38,8 @@ jobs:
       # a fork's version of the script with this job's write token.
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         if: github.event.workflow_run.conclusion == 'failure'
+        with:
+          persist-credentials: false
 
       - name: Download test results
         if: github.event.workflow_run.conclusion == 'failure'
