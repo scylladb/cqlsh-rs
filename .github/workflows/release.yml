@@ -19,10 +19,9 @@ env:
   CARGO_TERM_COLOR: always
   BINARY_NAME: cqlsh-rs
 
+# Jobs that need more ask for it themselves.
 permissions:
-  contents: write
-  packages: write
-  id-token: write
+  contents: read
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -222,7 +221,11 @@ jobs:
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
+    # Only main may replace release files.
+    environment: release
     needs: [build, integration-test, generate-assets]
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -348,6 +351,9 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     needs: [integration-test]
+    permissions:
+      contents: read
+      id-token: write # crates.io Trusted Publishing
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -356,7 +362,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       # crates.io Trusted Publishing: swap the job's OIDC token for a
-      # short-lived crates.io token (needs id-token: write, set at the top).
+      # short-lived crates.io token (needs id-token: write).
       - name: Get crates.io token
         id: crates-io-auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
@@ -374,6 +380,10 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     needs: [build, integration-test]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # Docker Hub OIDC login
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:

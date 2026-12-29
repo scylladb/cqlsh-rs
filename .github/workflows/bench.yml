@@ -20,12 +20,13 @@ on:
     - cron: '0 6 * * 1'
   workflow_dispatch:
 
+# The benchmark job builds and runs PR code, so it only reads; `report` writes.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   benchmark:
+    name: Benchmark
     if: >
       github.event_name == 'push' ||
       github.event_name == 'schedule' ||
@@ -84,8 +85,35 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: benchmark-output-${{ github.sha }}
-          path: bench_output.txt
+          path: |
+            bench_output.txt
+            output.json
           retention-days: 90
+
+  report:
+    name: Report and publish history
+    needs: [benchmark]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    # One history update at a time: each one rewrites data.js from the version
+    # it read, so two at once would drop an entry. PR runs don't publish.
+    # ponytail: GitHub keeps one pending run per group, so a third push within
+    # this short job skips its entry. Add a retry if that ever matters.
+    concurrency:
+      group: bench-report-${{ github.event_name == 'push' && 'main' || github.run_id }}
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Download benchmark output
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: benchmark-output-${{ github.sha }}
 
       # What the new history is based on; see commit-file.sh.
       - name: Fetch published history
