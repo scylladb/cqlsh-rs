@@ -383,8 +383,10 @@ jobs:
   #   To set it up:
   #     1. Create a GitHub App with Contents + Pull Requests read/write,
   #        install it on this repo
-  #     2. Add RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY as secrets
-  #        of the `release` environment
+  #     2. Add a workload federation policy to the app (no private key): this
+  #        repo, .github/workflows/ci.yml, branch main, event push, environment
+  #        `release`. progress.yml has its own policy. Renaming a workflow or
+  #        adding a trigger needs a change in its policy too.
   #   crates.io uses Trusted Publishing (no token secret): the crate's
   #   crates.io settings trust scylladb/cqlsh-rs, workflow ci.yml and
   #   release.yml, environment `release`.
@@ -392,7 +394,8 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
-    # Release secrets live in the `release` environment, which only main can use.
+    # Only main can use the `release` environment. The release app, crates.io
+    # and Docker Hub trust jobs that run in it.
     environment: release
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     needs: [fmt, clippy, test, build]
@@ -402,7 +405,8 @@ jobs:
       # Only to find the release PR; "Release PR" writes with the app token.
       pull-requests: read
       # crates.io Trusted Publishing: release-plz exchanges the OIDC token
-      # for a short-lived crates.io token, so no CARGO_REGISTRY_TOKEN.
+      # for a short-lived crates.io token, so no CARGO_REGISTRY_TOKEN. The
+      # release app sign-in uses it too.
       id-token: write
 
     concurrency:
@@ -440,10 +444,9 @@ jobs:
       # would not trigger CI).
       - name: Generate release app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          client-id: Iv23liKK5rgItwi0cB0a # cqlsh-rs releases, not a secret
           permission-contents: write
           permission-pull-requests: write
 
@@ -631,6 +634,7 @@ jobs:
       contents: write
       # Needed to dispatch the Homebrew workflow after bumping the formula.
       actions: write
+      id-token: write # signs in as the release app
 
     steps:
       # The formula bump is committed straight to main. main is protected by a
@@ -638,10 +642,9 @@ jobs:
       # instead of GITHUB_TOKEN.
       - name: Generate release app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          client-id: Iv23liKK5rgItwi0cB0a # cqlsh-rs releases, not a secret
           permission-contents: write
 
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3

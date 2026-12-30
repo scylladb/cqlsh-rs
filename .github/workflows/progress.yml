@@ -13,21 +13,23 @@ permissions:
 jobs:
   update-roadmap:
     runs-on: ubuntu-latest
-    # Holds the release app secrets; only main can use it.
+    # Only main can use it, and the release app trusts this job because of it.
     environment: release
     # Each run starts from the latest main, so the last one always wins.
     concurrency:
       group: progress-roadmap
       cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # signs in as the release app
     steps:
       # main is protected by a ruleset that only the release app may bypass,
       # so commit the regenerated SVG with its token instead of GITHUB_TOKEN.
       - name: Generate release app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          client-id: Iv23liKK5rgItwi0cB0a # cqlsh-rs releases, not a secret
           permission-contents: write
 
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
