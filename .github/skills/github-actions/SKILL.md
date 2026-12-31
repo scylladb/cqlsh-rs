@@ -36,7 +36,9 @@ Author, maintain, and debug GitHub Actions workflows for the cqlsh-rs project. A
 
 ### Standard Job Structure
 
-Every job should follow this pattern:
+Every job should follow this pattern. Pin every action to a full commit SHA
+with the version in a comment (copy the current pins from `ci.yml`); the short
+tags in the other examples below are for readability only:
 
 ```yaml
 jobs:
@@ -44,11 +46,13 @@ jobs:
     name: Human-Readable Name
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@<full SHA> # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@<full SHA> # stable
         with:
           components: rustfmt, clippy  # as needed
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@<full SHA> # v2.9.1
       - run: cargo <command>
 ```
 
@@ -104,7 +108,12 @@ permissions:
 |--------|-------|---------|
 | `GITHUB_TOKEN` | Auto-provided | GitHub API access |
 | `ANTHROPIC_API_KEY` | Repository | Claude API for failure analysis |
-| `CARGO_REGISTRY_TOKEN` | Repository | crates.io publishing (future) |
+
+crates.io, Docker Hub and the release GitHub App use OIDC, not stored secrets:
+crates.io Trusted Publishing, the `DOCKERHUB_OIDC_CONNECTIONID` variable of the
+`release` environment (Docker org `scylladb`), and the app's workload federation
+policies for `ci.yml` and `progress.yml`. Jobs that use them need
+`id-token: write` and `environment: release`.
 
 Never hardcode secrets. Use `${{ secrets.SECRET_NAME }}` syntax.
 

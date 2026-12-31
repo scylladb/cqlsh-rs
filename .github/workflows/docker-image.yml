@@ -52,6 +52,8 @@ jobs:
       !contains(github.event.pull_request.labels.*.name, 'skip-docker-image-tests')
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/docker-hub-mirror
 
       # ---------------------------------------------------------------------
@@ -61,16 +63,18 @@ jobs:
       # ---------------------------------------------------------------------
       - name: Resolve image under test
         id: image
+        env:
+          INPUT_IMAGE: ${{ inputs.image }}
         run: |
-          if [ -n "${{ inputs.image }}" ]; then
-            echo "name=${{ inputs.image }}" >> "$GITHUB_OUTPUT"
+          if [ -n "$INPUT_IMAGE" ]; then
+            echo "name=$INPUT_IMAGE" >> "$GITHUB_OUTPUT"
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "name=cqlsh-rs:ci" >> "$GITHUB_OUTPUT"
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: steps.image.outputs.build == 'true'
         with:
           targets: x86_64-unknown-linux-musl
@@ -100,7 +104,9 @@ jobs:
 
       - name: Pull image
         if: steps.image.outputs.build == 'false'
-        run: docker pull ${{ steps.image.outputs.name }}
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: docker pull "$IMAGE"
 
       # ---------------------------------------------------------------------
       # Database on a user-defined network so the image can reach it by name,

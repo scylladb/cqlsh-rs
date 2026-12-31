@@ -50,7 +50,7 @@
       ],
       "groupName": "github actions",
       "groupSlug": "gh-actions",
-      "automerge": true
+      "automerge": false
     }
   ],
   "lockFileMaintenance": {

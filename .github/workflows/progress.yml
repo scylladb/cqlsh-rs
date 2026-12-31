@@ -8,16 +8,34 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   update-roadmap:
     runs-on: ubuntu-latest
+    # Only main can use it, and the release app trusts this job because of it.
+    environment: release
+    # Each run starts from the latest main, so the last one always wins.
+    concurrency:
+      group: progress-roadmap
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # signs in as the release app
     steps:
+      # main is protected by a ruleset that only the release app may bypass,
+      # so commit the regenerated SVG with its token instead of GITHUB_TOKEN.
+      - name: Generate release app token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23liKK5rgItwi0cB0a # cqlsh-rs releases, not a secret
+          permission-contents: write
+
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
+          persist-credentials: false
           ref: main
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -26,16 +44,9 @@ jobs:
       - name: Generate progress SVG
         run: python3 scripts/generate_progress_svg.py
 
-      - name: Check for changes
-        id: diff
+      - name: Commit updated roadmap
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          git diff --quiet docs/assets/progress-roadmap.svg && echo "changed=false" >> "$GITHUB_OUTPUT" || echo "changed=true" >> "$GITHUB_OUTPUT"
-
-      - name: Commit and push updated roadmap
-        if: steps.diff.outputs.changed == 'true'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add docs/assets/progress-roadmap.svg
-          git commit -m "docs: update progress roadmap SVG [skip ci]"
-          git push
+          .github/scripts/commit-file.sh docs/assets/progress-roadmap.svg \
+            docs/assets/progress-roadmap.svg main HEAD "docs: update progress roadmap SVG [skip ci]"

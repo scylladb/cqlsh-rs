@@ -70,7 +70,7 @@ When a new version is detected the CI will:
    and automatically:
    - Creates a **git tag** (e.g., `v1.0.0`).
    - Creates a **GitHub Release** with auto-generated release notes.
-   - **Publishes to crates.io** using the `CARGO_REGISTRY_TOKEN` secret.
+   - **Publishes to crates.io** with Trusted Publishing (OIDC, no stored token).
 3. Downstream jobs then:
    - Build **cross-platform binaries** (Linux x86_64/arm64, macOS x86_64/arm64,
      Windows x86_64).
@@ -111,17 +111,12 @@ scylladb organization. To set up or verify crate ownership:
    cargo owner --list cqlsh-rs
    ```
 
-**GitHub repository setup:**
+**Trusted Publishing setup:**
 
-1. In the repository, go to **Settings → Secrets and variables → Actions**.
-2. Create a repository secret named **`CARGO_REGISTRY_TOKEN`** with a crates.io
-   API token from a user who is a member of the owning team.
-   - Generate a token at <https://crates.io/settings/tokens>.
-   - The token needs the `publish-update` scope.
-
-> **Note:** Unlike PyPI, crates.io does not yet support Trusted Publishing
-> (OIDC). A `CARGO_REGISTRY_TOKEN` secret is required. Track the upstream
-> feature request at <https://github.com/rust-lang/crates.io/issues/7091>.
+There is no crates.io token in the repository. On crates.io, the crate's
+**Settings → Trusted Publishing** page trusts the `scylladb/cqlsh-rs` repository
+with the `release` environment, once for `ci.yml` and once for `release.yml`.
+Only `main` can deploy to that environment.
 
 ### Building for distribution (glibc compatibility)
 
