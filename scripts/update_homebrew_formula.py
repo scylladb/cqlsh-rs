@@ -11,7 +11,7 @@ Usage:
     python3 scripts/update_homebrew_formula.py 0.5.14 --sums /path/to/SHA256SUMS.txt
 
 Exit codes:
-    0  formula updated (or already up to date)
+    0  formula updated, already up to date, or already at a newer version
     1  error (missing assets, unparsable formula, ...)
     2  ``--check`` was given and the formula is out of date
 """
@@ -88,6 +88,16 @@ def render(formula: str, repo: str, version: str, checksums: dict[str, str]) -> 
     return updated
 
 
+def is_older(version: str, formula: str) -> bool:
+    """Whether ``version`` is older than the release the formula points at."""
+
+    def key(text: str) -> list[int]:
+        return [int(part) for part in re.findall(r"\d+", text)[:3]]
+
+    current = re.search(r"/releases/download/v([^/\"]+)/", formula)
+    return current is not None and key(version) < key(current[1])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="released version, without the leading 'v'")
@@ -117,6 +127,11 @@ def main() -> int:
     if args.check:
         print(f"Formula is out of date: does not match v{version}", file=sys.stderr)
         return 2
+
+    # A rerun of an old release job must not move users back to that release.
+    if is_older(version, formula):
+        print(f"Formula already points at a newer release than v{version}, not changed")
+        return 0
 
     args.formula.write_text(updated, encoding="utf-8")
     print(f"Updated {args.formula.relative_to(REPO_ROOT)} to v{version}")
